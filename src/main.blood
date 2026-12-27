@@ -1,0 +1,148 @@
+/// Командная строка: сервер турнира и служебные команды.
+namespace dohyo
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() >= 2 && args[0] == "py" {
+        try {
+            let src = std.sys.Fs.read_text(args[1])?
+            std.sys.Stdio.write_out(dohyo.py.output_of(src))?
+            return 0
+        } catch {
+            _ => { std.sys.Stdio.eprintln("не читается ${args[1]}"); return 2 },
+        }
+    }
+    if args.len() >= 1 && args[0] == "bots" {
+        bots_table() ?? ()
+        return 0
+    }
+    if args.len() >= 1 && args[0] == "missions" {
+        missions_table() ?? ()
+        return 0
+    }
+    if args.len() >= 3 && (args[0] == "duel" || args[0] == "replay") {
+        return duel(args) catch {
+            dohyo.py.Oops { line, msg, .. } => { std.sys.Stdio.eprintln("строка $line: $msg"); 2 },
+            _ => { std.sys.Stdio.eprintln("не получилось прочитать программы"); 2 },
+        }
+    }
+    if args.len() == 0 || args[0] == "serve" {
+        let o = options(args)
+        try {
+            let hall = std.sync.Shared.new_mutex(dohyo.web.open(o)?)
+            defer std.sync.Shared.release_mutex(move hall)
+            provide { std.tasks.PoolTasks, dohyo.web.Web(hall) } { dohyo.web.run(hall, o)? }
+            return 0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Порт ${o.port} занят или папка ${o.dir} недоступна. Попробуй другой порт: dohyo serve 8090")
+                return 1
+            },
+        }
+    }
+    std.sys.Stdio.eprintln("dohyo serve [порт] [папка] | dohyo py ФАЙЛ | dohyo bots | dohyo duel А Б [серий]")
+    1
+}
+
+/// Все соперники друг против друга: видно, растёт ли сложность.
+fn bots_table() needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, dohyo.py.Oops } {
+    let list: Vec<dohyo.sim.Fighter> = []
+    let n = dohyo.sim.BOTS.len()
+    for i in 0..n { list.push(dohyo.sim.bot_fighter(i)?) }
+    let begin = std.sys.Clock.now()
+    let rounds: u64 = 0
+    for i in 0..n {
+        let line = "${dohyo.sim.BOTS[i].name}:"
+        let points: u64 = 0
+        for j in 0..n {
+            if i == j { line.push("     · "); continue }
+            let s = dohyo.sim.Score {}
+            for k in 0..4 {
+                let one = dohyo.sim.series(list[i], list[j], 100 + k)
+                s.a += one.a
+                s.b += one.b
+                rounds += 5
+            }
+            if s.a > s.b { points += 1 }
+            line.push("  ${s.a}:${s.b}")
+        }
+        line.push("   побед $points\n")
+        std.sys.Stdio.write_out(line)?
+    }
+    let ms = (std.sys.Clock.now() - begin) / 1000000
+    std.sys.Stdio.write_out("раундов $rounds за $ms мс\n")?
+}
+
+/// Боец из командной строки: файл `робот.py`, `робот.py:0..2` с передачей или номер соперника `#5`.
+fn load_fighter(what: str) -> dohyo.sim.Fighter needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, dohyo.py.Oops } {
+    if what.starts_with("#") {
+        let tail = what[1..].clone()
+        let n = std.num.parse_u64(tail) ?? 1
+        return dohyo.sim.bot_fighter(std.num.clamp(n, 1, dohyo.sim.BOTS.len()) - 1)?
+    }
+    let path = what.clone()
+    let gear: u64 = 1
+    for g in 0..3u64 {
+        if what.ends_with(":$g") { gear = g; path = what[0..what.len() - 2].clone() }
+    }
+    let src = std.sys.Fs.read_text(path)?
+    dohyo.sim.Fighter { prog: dohyo.py.compile(src)?, gear: dohyo.sim.Gear.from_index(gear) }
+}
+
+fn duel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, dohyo.py.Oops } {
+    let a = load_fighter(args[1])?
+    let b = load_fighter(args[2])?
+    if args[0] == "replay" {
+        let seed = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 1 } else { 1 }
+        let index = if args.len() > 4 { std.num.parse_u64(args[4]) ?? 0 } else { 0 }
+        std.sys.Stdio.write_out(dohyo.sim.record_round(a, b, seed, index).1)?
+        return 0
+    }
+    let count: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 10 } else { 10 }
+    let s = dohyo.sim.Score {}
+    let won: u64 = 0
+    let lost: u64 = 0
+    let how: Vec<u64> = [0, 0, 0, 0]
+    let time = 0.0
+    for k in 0..count {
+        let one = dohyo.sim.Score {}
+        for i in 0..dohyo.sim.ROUNDS {
+            let o = dohyo.sim.play(a, b, k + 1, i)
+            one.add(o)
+            s.add(o)
+            time += o.time
+            match o.reason { .Out => how[0] += 1, .Both => how[1] += 1, .Still | .Clinch => how[2] += 1, _ => how[3] += 1 }
+        }
+        match one.winner() { 1 => won += 1, 2 => lost += 1, _ => {} }
+    }
+    let avg = ""
+    std.text.push_f64(mut avg, time / (count * dohyo.sim.ROUNDS).to_f64(), 1)
+    std.sys.Stdio.write_out("раунды ${s.a}:${s.b}, ничьих ${s.draws}; серии $won:$lost из $count; вытолкнули ${how[0]}, оба упали ${how[1]}, встали ${how[2]}, время вышло ${how[3]}; средний раунд $avg с\n")?
+    0
+}
+
+/// Проверка миссий: эталонные решения на многих расстановках и ответ судьи на заготовку.
+fn missions_table() needs { std.sys.Stdio } fails { std.sys.IoError, dohyo.py.Oops } {
+    for task in 0..dohyo.sim.MISSIONS.len() {
+        let m = dohyo.sim.MISSIONS[task]
+        for gear in 0..3u64 {
+            let f = dohyo.sim.Fighter { prog: dohyo.py.compile(m.solution)?, gear: dohyo.sim.Gear.from_index(gear) }
+            let good: u64 = 0
+            let last = ""
+            for seed in 0..40u64 {
+                let a = dohyo.sim.attempt(task, f, seed)?
+                if a.passed { good += 1 } else { last = a.say }
+            }
+            std.sys.Stdio.write_out("${task + 1}. ${m.title}, передача $gear: $good из 40  $last\n")?
+        }
+        let raw = dohyo.sim.attempt(task, dohyo.sim.Fighter { prog: dohyo.py.compile(m.starter)? }, 1)?
+        std.sys.Stdio.write_out("   заготовка: ${raw.passed} — ${raw.say}\n")?
+    }
+}
+
+fn options(args: Vec<str>) -> dohyo.web.Options {
+    let o = dohyo.web.Options {}
+    if args.len() > 1 { o.port = std.num.clamp(std.num.parse_u64(args[1]) ?? 8080, 1, 65535).to_u16() }
+    if args.len() > 2 { o.dir = args[2].clone() }
+    o
+}

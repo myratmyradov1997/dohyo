@@ -1,0 +1,273 @@
+/// Миссии: десять заданий от первой команды до первого соперника, проверяет их сам симулятор.
+namespace dohyo.sim
+
+pub struct Mission {
+    title: str
+    topic: str
+    text: str
+    hint: str
+    starter: str
+    solution: str
+    /// Сколько разных расстановок надо пройти подряд.
+    variants: u64 = 1
+    limit: f64 = 20.0
+}
+
+/// Что судья замечает за роботом во время миссии.
+@derive(Copy)
+pub struct Track {
+    /// Пройденный путь, м.
+    path: f64 = 0.0
+    /// Сколько секунд подряд стоит с выключенными моторами.
+    still: f64 = 0.0
+    /// Насколько повернулся в сумме, рад (вправо и влево складываются по модулю).
+    spin: f64 = 0.0
+    /// Сколько раз передние датчики находили белую линию.
+    touches: u64 = 0
+    line_t: f64 = -1.0
+    /// Сколько меток пройдено по порядку.
+    marks: u64 = 0
+    /// Наименьшее показание переднего датчика.
+    nearest: f64 = 100.0
+    /// Когда куб вылетел с ринга.
+    gone: f64 = -1.0
+}
+
+pub const MARK: f64 = 0.08
+
+pub const MISSIONS: [Mission; 10] = [
+    Mission { title: "Первые метры", topic: "Команды по порядку", limit: 12.0,
+        text: "Робот выполняет команды сверху вниз. Доведи его до круга в центре ринга и останови там.\n`forward(50)` включает моторы на половину мощности, `wait(0.3)` ждёт 0,3 секунды, а моторы в это время работают. `stop()` выключает моторы.",
+        hint: "Робот не доезжает: увеличь число в `wait`. Проехал мимо — уменьши.",
+        starter: "forward(50)\nwait(0.3)\nstop()\n",
+        solution: "forward(50)\nwait(0.85)\nstop()\n" },
+    Mission { title: "Кругом!", topic: "Цикл while и датчик", limit: 12.0,
+        text: "Развернись ровно назад и остановись. `heading()` показывает, на сколько градусов робот повернулся вправо от старта. Нужно попасть в промежуток от 165 до 195.",
+        hint: "Цикл `while heading() < 90:` крутит робота, пока он не повернётся на 90 градусов. Какое число нужно вместо 90? Помни, что робот останавливается не мгновенно. Чем медленнее поворот, тем точнее остановка: попробуй `right(15)`.",
+        starter: "while heading() < 90:\n    right(30)\nstop()\n",
+        solution: "while heading() < 168:\n    right(15)\nstop()\n" },
+    Mission { title: "Не упади!", topic: "Условие if внутри цикла", limit: 25.0,
+        text: "Проедь 5 метров и не упади с ринга. По краю идёт белая линия. `line_left()` и `line_right()` отвечают `True`, когда передний датчик оказался над ней.",
+        hint: "Увидел линию — отъедь: `back(80)`, `wait(0.3)`, потом поверни: `right(60)`, `wait(0.4)`. Ставь эти команды внутри `if` с отступом.",
+        starter: "while True:\n    forward(60)\n    if line_left():\n        stop()\n",
+        solution: "while True:\n    forward(60)\n    if line_left() or line_right():\n        back(80)\n        wait(0.3)\n        right(60)\n        wait(0.4)\n" },
+    Mission { title: "Вытолкни куб", topic: "while и if вместе", limit: 15.0, variants: 3,
+        text: "Куб стоит прямо перед роботом, но каждый раз на разном расстоянии. Вытолкни его за край и останься на ринге.",
+        hint: "Толкай до самой линии. Когда робот её увидел, куб уже почти за краем: дай ему ещё 0,1 секунды и отъезжай назад.",
+        starter: "forward(70)\nwait(1)\nstop()\n",
+        solution: "while not (line_left() or line_right()):\n    forward(100)\nback(100)\nwait(0.4)\nstop()\n" },
+    Mission { title: "Где он?", topic: "if и else", limit: 20.0, variants: 3,
+        text: "Теперь куб стоит в случайной стороне. `distance()` показывает расстояние до него в сантиметрах, а если впереди пусто — 100. Найди куб, вытолкни его и не упади сам.",
+        hint: "Если `distance() < 80`, куб впереди: вперёд! Иначе (`else`) крутись на месте. Проверку линии поставь первой.",
+        starter: "while True:\n    if distance() < 80:\n        stop()\n    else:\n        right(40)\n",
+        solution: "while True:\n    if line_left() or line_right():\n        back(100)\n        wait(0.4)\n    elif distance() < 80:\n        forward(90)\n    else:\n        right(40)\n" },
+    Mission { title: "Три касания", topic: "Переменная-счётчик", limit: 25.0,
+        text: "Доедь до белой линии ровно три раза и остановись. Для счёта понадобится переменная: `count = 0` в начале и `count += 1` при каждом касании.",
+        hint: "`while count < 3:` повторяет езду, пока касаний меньше трёх. После касания обязательно отъедь назад, иначе одно касание посчитается несколько раз.",
+        starter: "count = 0\nwhile True:\n    forward(60)\n    if line_left() or line_right():\n        count += 1\n        print('касание', count)\n        back(80)\n        wait(0.4)\n",
+        solution: "count = 0\nwhile count < 3:\n    forward(60)\n    if line_left() or line_right():\n        count += 1\n        print('касание', count)\n        back(80)\n        wait(0.4)\nstop()\n" },
+    Mission { title: "Квадрат", topic: "Цикл for", limit: 25.0,
+        text: "Проедь по четырём меткам и вернись на первую. Сторона квадрата — 40 сантиметров. Робот стоит на первой метке и смотрит на вторую, поворачивать надо вправо.",
+        hint: "Одна сторона — это «проехать вперёд» и «повернуть на 90». Всё это повторяет `for i in range(4):`. После первой стороны `heading()` должен стать 90, после второй 180, потом 270: это `90 * (i + 1)`. Поворачивай медленно, `right(15)`, и заканчивай чуть раньше: робот докрутится сам.",
+        starter: "for i in range(4):\n    forward(50)\n    wait(1)\n    stop()\n    wait(0.2)\n",
+        solution: "for i in range(4):\n    forward(50)\n    wait(1)\n    stop()\n    wait(0.2)\n    while heading() < 90 * (i + 1) - 10:\n        right(15)\n    stop()\n    wait(0.2)\n" },
+    Mission { title: "Локатор", topic: "Списки", limit: 20.0, variants: 3,
+        text: "Не сходя с места, повернись на полный круг и запоминай показания `distance()` в список. Потом выведи через `print` самое маленькое из них: это расстояние до куба.",
+        hint: "Пустой список — `data = []`, добавить число — `data.append(distance())`, наименьшее — `min(data)`. Полный круг можно отмерить временем: `timer()` показывает секунды от старта.",
+        starter: "data = []\nright(40)\nfor i in range(10):\n    data.append(distance())\n    wait(0.05)\nstop()\nprint(data)\n",
+        solution: "data = []\nright(40)\nwhile timer() < 3:\n    data.append(distance())\n    wait(0.01)\nstop()\nprint(min(data))\n" },
+    Mission { title: "Свои команды", topic: "Функции", limit: 40.0, variants: 2,
+        text: "Первый живой соперник — Торопыга. Он носится по рингу, не глядя. Победи его в двух раундах подряд, а отъезд от линии оформи своей функцией: `def escape():`.",
+        hint: "Команды из миссии «Не упади!» перенеси внутрь `def escape():` и вызывай её словом `escape()`. Скобки обязательны.",
+        starter: "def escape():\n    back(100)\n    wait(0.2)\n    right(70)\n    wait(0.3)\n\nwhile True:\n    if line_left():\n        escape()\n    else:\n        right(40)\n",
+        solution: "def escape():\n    back(100)\n    wait(0.15)\n    right(80)\n    wait(0.2)\n\nwhile True:\n    if (line_left() or line_right()) and distance() > 15:\n        escape()\n    elif distance() < 80:\n        forward(100)\n    elif distance_left() < 80:\n        left(70)\n    else:\n        right(60)\n" },
+    Mission { title: "Экзамен", topic: "Всё вместе", limit: 40.0, variants: 3,
+        text: "Соперник — Сторож: ищет тебя, толкает и отъезжает от линии. Победи его три раза подряд с разных стартов. После этого тебя ждёт лестница.",
+        hint: "Кроме `distance()` есть `distance_left()` и `distance_right()`: по ним видно, в какую сторону поворачивать. А если соперник вплотную, на линию можно не обращать внимания: он упадёт первым.",
+        starter: "while True:\n    if distance() < 80:\n        forward(70)\n    else:\n        right(35)\n",
+        solution: "def escape():\n    back(100)\n    wait(0.15)\n    right(80)\n    wait(0.2)\n\nwhile True:\n    if (line_left() or line_right()) and distance() > 15:\n        escape()\n    elif distance() < 80:\n        forward(100)\n    elif distance_left() < 80:\n        left(70)\n    elif distance_right() < 80:\n        right(70)\n    else:\n        right(60)\n" },
+]
+
+/// Метки на ринге для миссии: их рисует браузер и проверяет судья.
+pub fn marks(task: u64) -> Vec<(f64, f64)> {
+    match task {
+        0 => [(0.0, 0.0)],
+        6 => [(-0.2, 0.2), (0.2, 0.2), (0.2, -0.2), (-0.2, -0.2)],
+        _ => [],
+    }
+}
+
+/// Расставляет миссию. `variant` меняет расстояния и стороны.
+fn stage(task: u64, me: Fighter, seed: u64, variant: u64) -> Round fails { dohyo.py.Oops } {
+    let rng = std.rand.seeded(seed * 31 + task * 7 + variant * 1009 + 3)
+    let idle = Fighter { prog: dohyo.py.compile("stop()\n")? }
+    // первые восемь миссий — всегда на обычной передаче: числа в подсказках рассчитаны на неё
+    if task >= 8 {
+        let foe = bot_fighter(if task == 8 { 2 } else { 4 })?
+        let index: u64 = if task == 8 { variant * 2 } else { [0u64, 2, 4][variant % 3] }
+        let r = Round.new(me, foe, seed + variant * 77 + 1, index)
+        r.task = .Some(task)
+        return r
+    }
+    let a = Body { gain_l: 1.0 + (rng.unit() - 0.5) * 0.01, gain_r: 1.0 + (rng.unit() - 0.5) * 0.01 }
+    let b = Body { x: 0.3, cube: true }
+    let foe = Foe.Nobody
+    match task {
+        0 => a.x = -0.32,
+        3 => { a.x = -0.28; b.x = -0.08 + 0.12 * variant.to_f64() + rng.unit() * 0.06; foe = .Cube },
+        4 | 7 => {
+            let from: [f64; 3] = [1.9, 3.6, 5.0]
+            let (s, c) = std.f64.sin_cos(from[variant % 3] + rng.unit() * 0.6)
+            let far = 0.24 + rng.unit() * 0.08
+            b.x = c * far
+            b.y = s * far
+            b.a = rng.unit()
+            foe = .Cube
+        },
+        6 => { a.x = -0.2; a.y = 0.2 },
+        _ => {},
+    }
+    let r = Round.staged(me, idle, a, b, foe, rng.next())
+    r.task = .Some(task)
+    r
+}
+
+/// Наблюдения судьи за такт.
+fn Round.follow(mut r: Round, was: Body, task: u64) {
+    let t = r.track
+    let dx = r.a.x - was.x
+    let dy = r.a.y - was.y
+    let ran = std.f64.hypot(dx, dy)
+    t.path += ran
+    t.spin += (r.a.a - was.a).abs()
+    if r.a.want_l == 0.0 && r.a.want_r == 0.0 && ran < 0.0003 { t.still += TICK } else { t.still = 0.0 }
+    if r.va.port.line_left || r.va.port.line_right {
+        if r.t - t.line_t > 0.15 { t.touches += 1 }
+        t.line_t = r.t
+    }
+    if r.va.port.front < t.nearest { t.nearest = r.va.port.front }
+    if r.foe is .Cube && t.gone < 0.0 && r.b.radius() > RING { t.gone = r.t }
+    if task == 6 {
+        let next: (f64, f64) = match t.marks { 0 => (0.2, 0.2), 1 => (0.2, -0.2), 2 => (-0.2, -0.2), _ => (-0.2, 0.2) }
+        if t.marks < 4 && std.f64.hypot(r.a.x - next.0, r.a.y - next.1) < MARK { t.marks += 1 }
+    }
+    r.track = t
+}
+
+fn done(r: Round, winner: u64, reason: Reason) -> Option<Outcome> { .Some(Outcome { winner, reason, time: r.t }) }
+
+/// Судья миссии: winner 1 — выполнено, 2 — нет, None — продолжаем.
+fn Round.judge_task(mut r: Round, task: u64) -> Option<Outcome> {
+    if task >= 8 {
+        let o = r.judge()?
+        return done(r, if o.winner == 1 { 1 } else { 2 }, o.reason)
+    }
+    let t = r.track
+    if r.a.radius() > RING { return done(r, 2, .Out) }
+    let halted = t.still > 0.5
+    match task {
+        0 => {
+            if halted && r.t > 0.6 && r.a.radius() < MARK { return done(r, 1, .Goal) }
+        },
+        1 => {
+            let h = r.va.port.heading
+            if halted && r.t > 0.6 && h >= 165.0 && h <= 195.0 { return done(r, 1, .Goal) }
+        },
+        2 => { if t.path >= 5.0 { return done(r, 1, .Goal) } },
+        3 | 4 => { if t.gone >= 0.0 && r.t - t.gone > 0.8 { return done(r, 1, .Goal) } },
+        5 => {
+            if t.touches > 3 { return done(r, 2, .Fail) }
+            if t.touches == 3 && halted { return done(r, 1, .Goal) }
+        },
+        6 => { if t.marks >= 4 { return done(r, 1, .Goal) } },
+        _ => {
+            if t.path > 0.3 { return done(r, 2, .Fail) }
+            if t.spin > 5.6 {
+                for n in r.va.notes {
+                    let said = std.num.parse_f64(n.text.trim()) ?? -1.0
+                    if (said - t.nearest).abs() < 0.6 { return done(r, 1, .Goal) }
+                }
+            }
+        },
+    }
+    if !(r.va.life is .Running) && t.still > 1.2 { return done(r, 2, .Still) }
+    if t.still > 5.0 { return done(r, 2, .Still) }
+    if r.t >= MISSIONS[task].limit { return done(r, 2, .Time) }
+    .None
+}
+
+fn cm(x: f64) -> str {
+    let s = ""
+    std.text.push_f64(mut s, (x * 100.0).abs(), 0)
+    s
+}
+
+fn meters(x: f64) -> str {
+    let s = ""
+    std.text.push_f64(mut s, x, 1)
+    s.replace(".", ",")
+}
+
+/// Почему миссия не засчитана — словами, с числами из этой попытки.
+fn verdict(r: Round, task: u64, o: Outcome) -> str {
+    if r.va.error is .Some(_) { return "Программа остановилась с ошибкой. Строка подсвечена в редакторе." }
+    if task >= 8 {
+        return match o.reason {
+            .Out => "Робот вылетел с ринга. Перемотай запись к последним секундам и посмотри, что видели датчики.",
+            .Both => "Упали оба, а нужна чистая победа.",
+            .Clinch => "Роботы трижды упёрлись друг в друга, и судья остановил раунд. Попробуй заходить сбоку.",
+            .Still => "Оба робота стоят на месте. Проверь, что программа крутится в цикле `while True:`.",
+            _ => "Время вышло, а соперник ещё на ринге.",
+        }
+    }
+    if o.reason is .Out {
+        return if task == 3 || task == 4 { "Робот упал с ринга вслед за кубом. Следи за белой линией." } else { "Робот упал с ринга." }
+    }
+    let t = r.track
+    match task {
+        0 => {
+            let far = std.f64.hypot(r.a.x, r.a.y)
+            if r.a.x < 0.0 { "Не доехал: до центра ещё ${cm(far)} см." } else { "Проехал мимо: центр остался в ${cm(far)} см позади." }
+        },
+        1 => "Направление ${r.va.port.heading.round().to_i64()}°, а нужно от 165 до 195.",
+        2 => "Проехал ${meters(t.path)} м из 5.",
+        3 | 4 => if t.nearest >= 100.0 && task == 4 { "Датчик ни разу не увидел куб." } else { "Куб всё ещё на ринге: до края ему ${cm(RING - r.b.radius())} см." },
+        5 => if t.touches > 3 { "Робот коснулся линии больше трёх раз. Пора было остановиться." } else { "Касаний ${t.touches}, а нужно три, и после третьего — остановка." },
+        6 => "Меток по порядку: ${t.marks} из 4.",
+        _ => if t.path > 0.3 { "Робот уехал с места. Крутись на месте: `right(40)`." }
+            else if t.spin < 5.6 { "Робот повернулся только на ${(t.spin * 57.3).round().to_i64()}° из 360." }
+            else if r.va.notes.len() + r.notes.len() == 0 { "Круг сделан, но программа ничего не вывела. Нужен `print`." }
+            else { "Программа вывела не то число. Самое маленькое показание было около ${t.nearest.round().to_i64()}." },
+    }
+}
+
+pub struct Attempt { passed: bool, say: str, variant: u64, tape: std.bytes.Bytes, time: f64 }
+
+/// Прогоняет миссию: все расстановки подряд до первой неудачи.
+pub fn attempt(task: u64, me: Fighter, seed: u64) -> Attempt fails { dohyo.py.Oops } {
+    let m = MISSIONS[task]
+    for v in 0..m.variants {
+        let r = stage(task, me, seed, v)?
+        let (o, tape) = record(mut r)
+        let won = o.winner == 1
+        if won && task == 8 && me.prog.funcs.len() == 0 {
+            return Attempt { passed: false, say: "Соперник побеждён, но своей функции в программе нет. Добавь `def escape():`.", variant: v, tape, time: o.time }
+        }
+        if !won { return Attempt { passed: false, say: verdict(r, task, o), variant: v, tape, time: o.time } }
+        if v + 1 == m.variants {
+            let say = if m.variants > 1 { "Готово! Все расстановки пройдены: ${m.variants} из ${m.variants}." } else { "Готово!" }
+            return Attempt { passed: true, say, variant: v, tape, time: o.time }
+        }
+    }
+    Attempt { passed: false, say: "", variant: 0, tape: std.bytes.Bytes.new(), time: 0.0 }
+}
+
+test "решения миссий проходят, а заготовки — нет" {
+    for task in 0..MISSIONS.len() {
+        for seed in 1..6u64 {
+            assert attempt(task, fighter(MISSIONS[task].solution, .Normal)?, seed)?.passed
+        }
+        let raw = attempt(task, fighter(MISSIONS[task].starter, .Normal)?, 1)?
+        assert !raw.passed
+    }
+}

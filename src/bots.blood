@@ -1,0 +1,226 @@
+/// Десять соперников — по числу разрядов в сумо. Их программы написаны на том же Python,
+/// и ученик может прочитать код каждого, кого победил.
+namespace dohyo.sim
+
+pub struct Bot { rank: str, name: str, about: str, gear: Gear, code: str }
+
+pub const BOTS: [Bot; 10] = [
+    Bot { rank: "Дзёнокути", name: "Пень", about: "Стоит на месте. Хватит одного толчка в правильную сторону.", gear: .Normal, code: r#"# Пень: просто стоит
+stop()
+"# },
+    Bot { rank: "Дзёнидан", name: "Волчок", about: "Крутится и никого не видит.", gear: .Normal, code: r#"# Волчок: крутится без остановки
+while True:
+    left(40)
+"# },
+    Bot { rank: "Сандаммэ", name: "Торопыга", about: "Носится по рингу туда-сюда, не глядя на соперника.", gear: .Normal, code: r#"# Торопыга: ездит от линии до линии вслепую
+while True:
+    if line_left() or line_right():
+        back(80)
+        wait(0.25)
+        right(70)
+        wait(0.35)
+    else:
+        forward(55)
+"# },
+    Bot { rank: "Макусита", name: "Бычок", about: "Видит — бежит. Про белую линию забыл.", gear: .Normal, code: r#"# Бычок: атакует всё, что видит, но не следит за линией
+while True:
+    if distance() < 40:
+        forward(60)
+    else:
+        right(35)
+"# },
+    Bot { rank: "Дзюрё", name: "Сторож", about: "Ищет, атакует и отъезжает от края. Настоящий первый соперник.", gear: .Normal, code: r#"# Сторож: линия важнее атаки
+while True:
+    if line_left() or line_right():
+        back(100)
+        wait(0.2)
+        right(70)
+        wait(0.25)
+    elif distance() < 80:
+        forward(90)
+    else:
+        right(50)
+"# },
+    Bot { rank: "Маэгасира", name: "Молния", about: "Скоростная передача: первой добегает до бока, но в долгом толкании слабее.", gear: .Fast, code: r#"# Молния: быстрая передача и память о том, где был соперник
+side = 1
+start = timer()
+
+def escape():
+    back(100)
+    wait(0.13)
+    motors(90 * side, -90 * side)
+    wait(0.14)
+
+while True:
+    front = distance()
+    l = distance_left()
+    r = distance_right()
+    if line_back() and not touch():
+        forward(100)
+        wait(0.08)
+    elif (line_left() or line_right()) and front > 12:
+        escape()
+    elif front < 80:
+        if l < 80:
+            motors(80, 100)
+        elif r < 80:
+            motors(100, 80)
+        else:
+            forward(100)
+    elif l < 80:
+        side = -1
+        left(75)
+    elif r < 80:
+        side = 1
+        right(75)
+    else:
+        motors(65 * side, -65 * side)
+"# },
+    Bot { rank: "Комусуби", name: "Лис", about: "Не упирается лбом в лоб: отскакивает и бьёт в бок.", gear: .Normal, code: r#"# Лис: если упёрлись лбами, отскочить и зайти сбоку
+side = 1
+stuck = 0
+
+def dodge():
+    global stuck
+    back(100)
+    wait(0.12)
+    motors(100 * side, -100 * side)
+    wait(0.12)
+    forward(100)
+    wait(0.18)
+    motors(-100 * side, 100 * side)
+    wait(0.2)
+    stuck = 0
+
+while True:
+    front = distance()
+    if (line_left() or line_right()) and front > 15:
+        back(100)
+        wait(0.15)
+        right(90)
+        wait(0.2)
+        stuck = 0
+    elif front < 80:
+        forward(100)
+        if touch() and speed() < 8:
+            stuck += 1
+            if stuck > 25 and not line_back():
+                dodge()
+        else:
+            stuck = 0
+    elif distance_left() < 80:
+        side = -1
+        left(80)
+    elif distance_right() < 80:
+        side = 1
+        right(80)
+    else:
+        motors(70 * side, -70 * side)
+    wait(0.01)
+"# },
+    Bot { rank: "Сэкивакэ", name: "Тяжеловес", about: "Силовая передача: медленный, но в лоб его не сдвинуть.", gear: .Power, code: r#"# Тяжеловес: силовая передача и плавное наведение
+side = 1
+
+while True:
+    front = distance()
+    l = distance_left()
+    r = distance_right()
+    if (line_left() or line_right()) and front > 15:
+        back(100)
+        wait(0.2)
+        right(100)
+        wait(0.2)
+    elif front < 80:
+        if l < r:
+            motors(75, 100)
+        elif r < l:
+            motors(100, 75)
+        else:
+            forward(100)
+    elif l < 80:
+        side = -1
+        left(100)
+    elif r < 80:
+        side = 1
+        right(100)
+    else:
+        motors(80 * side, -80 * side)
+"# },
+    Bot { rank: "Одзэки", name: "Глазастый", about: "Смотрит тремя датчиками и всегда поворачивает в нужную сторону. Простой и очень сильный код.", gear: .Normal, code: r#"# Глазастый: знает, с какой стороны соперник
+side = 1
+
+while True:
+    if (line_left() or line_right()) and distance() > 15:
+        back(100)
+        wait(0.15)
+        right(80)
+        wait(0.2)
+    elif distance() < 80:
+        forward(100)
+    elif distance_left() < 80:
+        side = -1
+        left(70)
+    elif distance_right() < 80:
+        side = 1
+        right(70)
+    else:
+        motors(60 * side, -60 * side)
+"# },
+    Bot { rank: "Ёкодзуна", name: "Гром", about: "Чемпион. Помнит, где видел соперника, и подруливает на ходу.", gear: .Normal, code: r#"# Гром: ёкодзуна. Числа подобраны в тысячах тренировочных боёв
+side = 1        # с какой стороны соперник: -1 слева, 1 справа
+seen = -9       # когда видел его последний раз
+
+def turn(power):
+    motors(power * side, -power * side)
+
+while True:
+    front = distance()
+    l = distance_left()
+    r = distance_right()
+    now = timer()
+
+    if l < r:
+        side = -1
+    elif r < l:
+        side = 1
+    if min(front, l, r) < 90:
+        seen = now
+
+    if (line_left() or line_right()) and front > 29:
+        back(100)
+        wait(0.11)
+        turn(96)
+        wait(0.19)
+    elif line_back() and front > 83:
+        forward(100)
+    elif front < 51:
+        if touch() or l == r:
+            forward(100)
+        elif l < r:
+            motors(76, 100)
+        else:
+            motors(100, 76)
+    elif min(l, r) < 80:
+        turn(62)
+    elif now - seen < 1:
+        turn(51)
+    else:
+        turn(87)
+"# },
+]
+
+pub fn bot_fighter(i: u64) -> Fighter fails { dohyo.py.Oops } {
+    Fighter { prog: dohyo.py.compile(BOTS[i].code)?, gear: BOTS[i].gear }
+}
+
+test "программы всех соперников без ошибок" {
+    for i in 0..BOTS.len() {
+        let f = bot_fighter(i)?
+        let r = Round.new(f, f, 3, 4)
+        while true {
+            r.tick()
+            if r.judge() is .Some(_) { break }
+        }
+        assert r.va.error is .None
+    }
+}

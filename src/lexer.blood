@@ -1,0 +1,403 @@
+/// Разбор текста программы ученика на слова. Ошибки — по-русски и с подсказкой.
+namespace dohyo.py
+
+/// Ошибка в программе ученика: где и что не так.
+@derive(Eq, Show, std.Json)
+pub struct Oops { line: u32, col: u32 = 0, msg: str }
+
+@derive(Copy, Eq, Show)
+pub enum T {
+    Eof, Newline, Indent, Dedent
+    Name, Int, Num, Str, FStr
+    // ключевые слова
+    If, Elif, Else, While, For, In, Break, Continue, Pass, Def, Return, Global, Import, From, As
+    And, Or, Not, Is, True, False, None, Unsupported
+    // знаки
+    LPar, RPar, LSq, RSq, LCur, RCur, Comma, Colon, Dot, Semi
+    Assign, PlusEq, MinusEq, StarEq, SlashEq, SlashSlashEq, PercentEq, PowEq
+    Plus, Minus, Star, Slash, SlashSlash, Percent, Pow
+    Lt, Le, Gt, Ge, EqEq, Ne, Amp, Bar, Caret, Tilde, Shl, Shr
+}
+
+pub struct Token {
+    kind: T
+    text: str = ""
+    ival: i64 = 0
+    fval: f64 = 0.0
+    line: u32
+    col: u32
+    end: u32 = 0
+}
+
+const KEYWORDS: [(str, T); 22] = [
+    ("if", .If), ("elif", .Elif), ("else", .Else), ("while", .While), ("for", .For), ("in", .In),
+    ("break", .Break), ("continue", .Continue), ("pass", .Pass), ("def", .Def), ("return", .Return),
+    ("global", .Global), ("import", .Import), ("from", .From), ("as", .As), ("and", .And), ("or", .Or),
+    ("not", .Not), ("is", .Is), ("True", .True), ("False", .False), ("None", .None),
+]
+
+/// Слова Python, которых здесь пока нет.
+const UNSUPPORTED: [str; 11] = [
+    "class", "try", "except", "finally", "raise", "with", "lambda", "yield", "async", "await", "nonlocal",
+]
+
+fn is_letter(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || is_cyrillic(c)
+}
+
+/// Символ как обычное число.
+fn scalar_of(c: u32) -> u32 { c }
+
+fn is_cyrillic(c: u32) -> bool { c >= 0x0400 && c <= 0x04FF }
+
+fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+/// Латинская буква, на которую похожа русская; 0 — не похожа ни на одну.
+fn latin_twin(c: u32) -> u32 {
+    match c {
+        0x0430 => 'a', 0x0435 => 'e', 0x043E => 'o', 0x0440 => 'p', 0x0441 => 'c', 0x0443 => 'y', 0x0445 => 'x',
+        0x0410 => 'A', 0x0412 => 'B', 0x0415 => 'E', 0x041A => 'K', 0x041C => 'M', 0x041D => 'H', 0x041E => 'O',
+        0x0420 => 'P', 0x0421 => 'C', 0x0422 => 'T', 0x0425 => 'X', 0x0456 => 'i',
+        _ => 0,
+    }
+}
+
+/// Русская «а» в английском слове выглядит так же, но это другое имя.
+fn check_alphabet(word: str, line: u32, col: u32) fails { Oops } {
+    let latin = false
+    let odd: u32 = 0
+    for c in word.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { latin = true }
+        if is_cyrillic(c) && odd == 0 { odd = scalar_of(c) }
+    }
+    if !latin || odd == 0 { return }
+    let letter = std.text.from_scalar(odd)
+    let twin = latin_twin(odd)
+    if twin != 0 {
+        let fixed = ""
+        for c in word.chars() {
+            let t = latin_twin(c)
+            fixed.push_scalar(if t != 0 { t } else { scalar_of(c) })
+        }
+        fail Oops { line, col, msg: "В имени «$word» буква «$letter» русская. Переключи раскладку и напиши «$fixed» заново" }
+    }
+    fail Oops { line, col, msg: "В имени «$word» смешаны русские и английские буквы" }
+}
+
+struct Lexer {
+    src: str
+    at: u64 = 0
+    line: u32 = 1
+    start: u64 = 0
+    out: Vec<Token> = []
+    indents: Vec<u32> = [0]
+    open: Vec<Token> = []
+}
+
+fn Lexer.peek(l: Lexer, n: u64) -> u32 {
+    if l.at + n < l.src.len() { l.src.byte(l.at + n).to_u32() } else { 0 }
+}
+
+/// Символ Юникода под курсором и его длина в байтах.
+fn Lexer.scalar(l: Lexer) -> (u32, u64) {
+    let b = l.peek(0)
+    if b < 128 { return (b, 1) }
+    if b >= 0xF0 { return (((b & 7) << 18) | ((l.peek(1) & 63) << 12) | ((l.peek(2) & 63) << 6) | (l.peek(3) & 63), 4) }
+    if b >= 0xE0 { return (((b & 15) << 12) | ((l.peek(1) & 63) << 6) | (l.peek(2) & 63), 3) }
+    (((b & 31) << 6) | (l.peek(1) & 63), 2)
+}
+
+/// Номер столбца в символах, с единицы.
+fn Lexer.col(l: Lexer, at: u64) -> u32 {
+    let n: u32 = 1
+    let i = l.start
+    while i < at && i < l.src.len() {
+        if (l.src.byte(i) & 0xC0) != 0x80 { n += 1 }
+        i += 1
+    }
+    n
+}
+
+fn Lexer.oops(l: Lexer, at: u64, msg: str) -> Oops { Oops { line: l.line, col: l.col(at), msg: msg.clone() } }
+
+fn Lexer.add(mut l: Lexer, kind: T, from: u64) {
+    let col = l.col(from)
+    let end = l.col(l.at)
+    l.out.push(Token { kind, line: l.line, col, end })
+}
+
+/// Разбирает программу на слова; отступы превращаются в Indent и Dedent.
+pub fn lex(src: str) -> Vec<Token> fails { Oops } {
+    let l = Lexer { src: src.clone() }
+    let fresh = true
+    while l.at < l.src.len() {
+        if fresh && l.open.is_empty() {
+            fresh = false
+            if l.indentation()? { fresh = true; continue }
+        }
+        let (c, size) = l.scalar()
+        let from = l.at
+        if c == '\n' {
+            l.at += 1
+            if l.open.is_empty() {
+                if l.out.len() > 0 && !(l.out[l.out.len() - 1].kind is .Newline | .Indent | .Dedent) {
+                    l.out.push(Token { kind: .Newline, line: l.line, col: l.col(from) })
+                }
+                fresh = true
+            }
+            l.line += 1
+            l.start = l.at
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' || c == 0xA0 || c == 0xFEFF { l.at += size; continue }
+        if c == '#' {
+            while l.at < l.src.len() && l.peek(0) != '\n' { l.at += 1 }
+            continue
+        }
+        if c == '\\' && (l.peek(1) == '\n' || (l.peek(1) == '\r' && l.peek(2) == '\n')) {
+            l.at += if l.peek(1) == '\n' { 2 } else { 3 }
+            l.line += 1
+            l.start = l.at
+            continue
+        }
+        if is_digit(c) || (c == '.' && is_digit(l.peek(1))) { l.number()?; continue }
+        if is_letter(c) {
+            let next = l.peek(1)
+            if (c == 'f' || c == 'F') && (next == '"' || next == '\'') { l.at += 1; l.string(from, true)?; continue }
+            l.word()?
+            continue
+        }
+        if c == '"' || c == '\'' { l.string(from, false)?; continue }
+        if c == 0xAB || c == 0xBB || (c >= 0x2018 && c <= 0x201F) {
+            fail l.oops(from, "Такие кавычки Python не понимает. Нужны прямые: \" или '")
+        }
+        if c == 0x2013 || c == 0x2014 || c == 0x2212 { fail l.oops(from, "Это тире, а нужен обычный минус «-»") }
+        l.sign(c, size)?
+    }
+    if l.open.len() > 0 {
+        let o = l.open[l.open.len() - 1].clone()
+        fail Oops { line: o.line, col: o.col, msg: "Скобка «${o.text}» открыта, но не закрыта" }
+    }
+    if l.out.len() > 0 && !(l.out[l.out.len() - 1].kind is .Newline | .Indent | .Dedent) {
+        l.out.push(Token { kind: .Newline, line: l.line, col: l.col(l.at) })
+    }
+    while l.indents.len() > 1 {
+        l.indents.truncate(l.indents.len() - 1)
+        l.out.push(Token { kind: .Dedent, line: l.line, col: 1 })
+    }
+    l.out.push(Token { kind: .Eof, line: l.line, col: 1 })
+    std.mem.take(mut l.out)
+}
+
+/// Сдвинутая строка после `if`, `while` и других без двоеточия: ошибка строкой выше, там её и показываем.
+fn Lexer.missing_colon(l: Lexer) fails { Oops } {
+    if l.out.len() < 2 { return }
+    let end = l.out.len() - 1
+    let first = end
+    while first > 0 && !(l.out[first - 1].kind is .Newline | .Indent | .Dedent) { first -= 1 }
+    let word = match l.out[first].kind { .If => "if", .Elif => "elif", .Else => "else", .While => "while", .For => "for", .Def => "def", _ => "" }
+    if word.len() > 0 { fail Oops { line: l.out[first].line, col: l.out[end].col, msg: "В конце строки с $word нужно двоеточие «:»" } }
+}
+
+/// Отступ в начале строки. true — строка пустая, её пропускаем.
+fn Lexer.indentation(mut l: Lexer) -> bool fails { Oops } {
+    let width: u32 = 0
+    let from = l.at
+    while l.at < l.src.len() {
+        let c = l.peek(0)
+        if c == ' ' { width += 1 } else if c == '\t' { width += 4 - width % 4 } else { break }
+        l.at += 1
+    }
+    let c = l.peek(0)
+    if l.at >= l.src.len() || c == '\n' || c == '\r' || c == '#' {
+        while l.at < l.src.len() && l.peek(0) != '\n' { l.at += 1 }
+        if l.at < l.src.len() {
+            l.at += 1
+            l.line += 1
+            l.start = l.at
+        }
+        return true
+    }
+    let top = l.indents[l.indents.len() - 1]
+    if width > top {
+        let after_colon = l.out.len() >= 2 && l.out[l.out.len() - 2].kind is .Colon
+        if !after_colon { l.missing_colon()? }
+        if !after_colon { fail l.oops(from, "Лишний отступ: эта строка сдвинута вправо, а перед ней нет строки с двоеточием") }
+        l.indents.push(width)
+        l.out.push(Token { kind: .Indent, line: l.line, col: 1 })
+        return false
+    }
+    while l.indents[l.indents.len() - 1] > width {
+        l.indents.truncate(l.indents.len() - 1)
+        l.out.push(Token { kind: .Dedent, line: l.line, col: 1 })
+    }
+    if l.indents[l.indents.len() - 1] != width {
+        fail l.oops(l.at, "Отступ не совпадает ни с одним блоком выше. Выровняй строку по соседним (4 пробела на уровень)")
+    }
+    false
+}
+
+fn Lexer.number(mut l: Lexer) fails { Oops } {
+    let from = l.at
+    let real = false
+    while l.at < l.src.len() {
+        let c = l.peek(0)
+        if is_digit(c) || c == '_' { l.at += 1; continue }
+        if c == '.' && !real { real = true; l.at += 1; continue }
+        if (c == 'e' || c == 'E') && (is_digit(l.peek(1)) || ((l.peek(1) == '-' || l.peek(1) == '+') && is_digit(l.peek(2)))) {
+            real = true
+            l.at += 2
+            continue
+        }
+        break
+    }
+    let (after, _) = l.scalar()
+    if l.at < l.src.len() && is_letter(after) {
+        fail l.oops(from, "Имя не может начинаться с цифры, а между числом и словом нужен пробел или знак")
+    }
+    let raw = l.src[from..l.at].clone()
+    let text = raw.replace("_", "")
+    let col = l.col(from)
+    let end = l.col(l.at)
+    if real {
+        let v = std.num.parse_f64(if text.ends_with(".") { "${text}0" } else if text.starts_with(".") { "0$text" } else { text.clone() }) catch {
+            _ => fail l.oops(from, "Не получается прочитать число «$text»")
+        }
+        l.out.push(Token { kind: .Num, text: move text, fval: v, line: l.line, col, end })
+    } else {
+        if text.len() > 1 && text.byte(0) == '0' { fail l.oops(from, "Целое число не может начинаться с нуля") }
+        let v = std.num.parse_i64(text) catch { _ => fail l.oops(from, "Слишком большое число") }
+        l.out.push(Token { kind: .Int, text: move text, ival: v, line: l.line, col, end })
+    }
+}
+
+fn Lexer.word(mut l: Lexer) fails { Oops } {
+    let from = l.at
+    while l.at < l.src.len() {
+        let (c, size) = l.scalar()
+        if !is_letter(c) && !is_digit(c) { break }
+        l.at += size
+    }
+    let text = l.src[from..l.at].clone()
+    let col = l.col(from)
+    let end = l.col(l.at)
+    let kind: T = .Name
+    for k in KEYWORDS {
+        if k.0 == text { kind = k.1 }
+    }
+    for u in UNSUPPORTED {
+        if u == text { fail l.oops(from, "«$text» здесь пока не поддерживается. Хватит if, while, for, def и списков") }
+    }
+    if kind is .Name { check_alphabet(text, l.line, col)? }
+    l.out.push(Token { kind, text: move text, line: l.line, col, end })
+}
+
+fn Lexer.string(mut l: Lexer, from: u64, format: bool) fails { Oops } {
+    let quote = l.peek(0)
+    let line = l.line
+    let col = l.col(from)
+    let triple = l.peek(1) == quote && l.peek(2) == quote
+    l.at += if triple { 3 } else { 1 }
+    let text = ""
+    while true {
+        if l.at >= l.src.len() || (!triple && l.peek(0) == '\n') {
+            fail Oops { line, col, msg: "Строка в кавычках не закрыта: в конце нужна ещё одна кавычка" }
+        }
+        let c = l.peek(0)
+        if c == quote && (!triple || (l.peek(1) == quote && l.peek(2) == quote)) {
+            l.at += if triple { 3 } else { 1 }
+            break
+        }
+        if c == '\\' {
+            let n = l.peek(1)
+            l.at += 2
+            match n {
+                'n' => text.push("\n"),
+                't' => text.push("\t"),
+                '\\' => text.push("\\"),
+                '\'' => text.push("'"),
+                '"' => text.push("\""),
+                '\n' => { l.line += 1; l.start = l.at },
+                _ => { text.push("\\"); l.at -= 1 },
+            }
+            continue
+        }
+        if c == '\n' { l.line += 1; l.start = l.at + 1 }
+        let (u, size) = l.scalar()
+        text.push_scalar(u)
+        l.at += size
+    }
+    let end = l.col(l.at)
+    l.out.push(Token { kind: if format { .FStr } else { .Str }, text: move text, line, col, end })
+}
+
+fn Lexer.sign(mut l: Lexer, c: u32, size: u64) fails { Oops } {
+    let from = l.at
+    let n = l.peek(1)
+    let n2 = l.peek(2)
+    if c == '&' && n == '&' { fail l.oops(from, "В Python вместо && пишут and") }
+    if c == '|' && n == '|' { fail l.oops(from, "В Python вместо || пишут or") }
+    if (c == '+' && n == '+') || (c == '-' && n == '-' && (n2 == 0 || n2 == '\n' || n2 == '\r' || n2 == ')' || n2 == ';' || n2 == '#')) {
+        fail l.oops(from, "В Python нет ++ и --. Пиши x += 1 или x -= 1")
+    }
+    if c == '=' && (n == '>' || n == '<') { fail l.oops(from, "Знак «не меньше» пишут >=, «не больше» — <=") }
+    if c == '!' && n != '=' { fail l.oops(from, "В Python вместо ! пишут not") }
+    let (kind, len): (T, u64) = match c {
+        '(' => (.LPar, 1), ')' => (.RPar, 1), '[' => (.LSq, 1), ']' => (.RSq, 1), '{' => (.LCur, 1), '}' => (.RCur, 1),
+        ',' => (.Comma, 1), ':' => (.Colon, 1), '.' => (.Dot, 1), ';' => (.Semi, 1), '~' => (.Tilde, 1),
+        '+' => if n == '=' { (.PlusEq, 2) } else { (.Plus, 1) },
+        '-' => if n == '=' { (.MinusEq, 2) } else { (.Minus, 1) },
+        '*' => if n == '*' { if n2 == '=' { (.PowEq, 3) } else { (.Pow, 2) } } else if n == '=' { (.StarEq, 2) } else { (.Star, 1) },
+        '/' => if n == '/' { if n2 == '=' { (.SlashSlashEq, 3) } else { (.SlashSlash, 2) } } else if n == '=' { (.SlashEq, 2) } else { (.Slash, 1) },
+        '%' => if n == '=' { (.PercentEq, 2) } else { (.Percent, 1) },
+        '<' => if n == '=' { (.Le, 2) } else if n == '<' { (.Shl, 2) } else if n == '>' { (.Ne, 2) } else { (.Lt, 1) },
+        '>' => if n == '=' { (.Ge, 2) } else if n == '>' { (.Shr, 2) } else { (.Gt, 1) },
+        '=' => if n == '=' { (.EqEq, 2) } else { (.Assign, 1) },
+        '!' => (.Ne, 2),
+        '&' => (.Amp, 1), '|' => (.Bar, 1), '^' => (.Caret, 1),
+        _ => {
+            let shown = l.src[from..from + size].clone()
+            fail l.oops(from, "Непонятный символ «$shown»")
+        },
+    }
+    l.at += len
+    if kind is .LPar | .LSq | .LCur {
+        l.open.push(Token { kind, text: l.src[from..l.at].clone(), line: l.line, col: l.col(from) })
+    }
+    if kind is .RPar | .RSq | .RCur {
+        let shown = l.src[from..l.at].clone()
+        if l.open.is_empty() { fail l.oops(from, "Лишняя скобка «$shown»: ей нет пары") }
+        let o = l.open[l.open.len() - 1].kind
+        let pair = (o is .LPar && kind is .RPar) || (o is .LSq && kind is .RSq) || (o is .LCur && kind is .RCur)
+        if !pair {
+            let was = l.open[l.open.len() - 1].text.clone()
+            fail l.oops(from, "Открыта скобка «$was», а закрывается «$shown»")
+        }
+        l.open.truncate(l.open.len() - 1)
+    }
+    l.add(kind, from)
+}
+
+test "отступы, слова и числа" {
+    let t = lex("while True:\n    x = 1.5\n    if x>2:\n        y=3\nz = 'да'\n")?
+    let kinds: Vec<T> = []
+    for k in t { kinds.push(k.kind) }
+    assert kinds.contains(.Indent)
+    assert t[0].kind is .While && t[1].kind is .True && t[2].kind is .Colon && t[3].kind is .Newline && t[4].kind is .Indent
+    let dedents: u64 = 0
+    for k in t { if k.kind is .Dedent { dedents += 1 } }
+    assert dedents == 2
+    assert t[7].fval == 1.5
+}
+
+test "русская буква в английском имени" {
+    let msg = try { let _ = lex("dist\u{0430}nce()")?; "" } catch { Oops { msg, .. } => msg }
+    assert msg.contains("русская") && msg.contains("distance")
+}
+
+test "незакрытые скобки и кавычки" {
+    let a = try { let _ = lex("x = (1 + 2\ny = 3\n")?; "" } catch { Oops { msg, line, .. } => "$line $msg" }
+    assert a.starts_with("1 ") && a.contains("не закрыта")
+    let b = try { let _ = lex("x = 1\nprint('привет)\n")?; "" } catch { Oops { msg, line, .. } => "$line $msg" }
+    assert b.starts_with("2 ")
+}

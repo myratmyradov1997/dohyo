@@ -1,0 +1,1508 @@
+/// Виртуальная машина: выполняет программу ученика порциями и ничего не знает о физике.
+namespace dohyo.py
+
+@derive(Copy)
+pub enum Value {
+    Nil, Unset, Bool(bool), Int(i64), Num(f64)
+    Range { from: i32, to: i32, step: i32 }
+    Text(u32), List(u32), Tuple(u32), Dict(u32), Func(u32)
+}
+
+@derive(Copy, Eq)
+enum Tag { Free, Text, Items, Dict }
+
+/// Строка, список или словарь в памяти робота.
+struct Obj { tag: Tag, mark: bool = false, text: str = "", items: Vec<Value> = [], vals: Vec<Value> = [] }
+
+struct Frame { ret: u64, base: u64, func: u32 }
+
+/// Провода между программой и роботом: датчики на вход, моторы на выход.
+@derive(Copy)
+pub struct Port {
+    front: f64 = 100.0
+    left: f64 = 100.0
+    right: f64 = 100.0
+    line_left: bool = false
+    line_right: bool = false
+    line_back: bool = false
+    heading: f64 = 0.0
+    speed: f64 = 0.0
+    touch: bool = false
+    time: f64 = 0.0
+    motor_left: f64 = 0.0
+    motor_right: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Life { Running, Done, Failed }
+
+pub struct Note { time: f64, text: str }
+
+struct Fault { msg: str }
+
+const MAX_FRAMES: u64 = 60
+const MAX_ITEMS: u64 = 5000
+const MAX_TEXT: u64 = 5000
+const MAX_CELLS: u64 = 200000
+const MAX_NOTES: u64 = 200
+const GC_EVERY: u64 = 4000
+
+pub struct Vm {
+    pub port: Port = Port {}
+    pub life: Life = .Running
+    pub error: Option<Oops> = .None
+    pub notes: Vec<Note> = []
+    pub line: u32 = 0
+    prog: Program
+    pc: u64 = 0
+    stack: Vec<Value> = []
+    globals: Vec<Value> = []
+    lits: Vec<Value> = []
+    defaults: Vec<Vec<Value>> = []
+    frames: Vec<Frame> = []
+    heap: Vec<Obj> = []
+    free: Vec<u32> = []
+    fresh: u64 = 0
+    wake: f64 = 0.0
+    fuel: i64 = 0
+    rng: std.rand.Rng
+}
+
+/// Новая машина с программой `prog`; `seed` задаёт случайность модуля random.
+pub fn Vm.new(prog: Program, seed: u64) -> Vm {
+    let vm = Vm { prog: prog.clone(), rng: std.rand.seeded(seed) }
+    for g in prog.globals {
+        let _ = g.len()
+        vm.globals.push(.Unset)
+    }
+    for f in prog.funcs {
+        let _ = f.line
+        vm.defaults.push([])
+    }
+    for l in prog.lits {
+        let v: Value = match l {
+            .Nil => .Nil,
+            .Bool(b) => .Bool(b),
+            .Int(i) => .Int(i),
+            .Num(x) => .Num(x),
+            .Text(s) => vm.text(s.clone()),
+        }
+        vm.lits.push(v)
+    }
+    vm
+}
+
+/// Выполняет до `steps` команд; wait() и конец программы прерывают раньше.
+pub fn Vm.run(mut vm: Vm, steps: i64) {
+    if !(vm.life is .Running) || vm.port.time < vm.wake { return }
+    if vm.fresh > GC_EVERY { vm.collect() }
+    vm.fuel = steps
+    try {
+        vm.loop_ops()?
+    } catch {
+        Fault { msg } => {
+            vm.life = .Failed
+            vm.error = .Some(Oops { line: vm.line, msg: msg.clone() })
+        },
+    }
+}
+
+fn fault(msg: str) -> Fault { Fault { msg: msg.clone() } }
+
+// ---- память ----
+
+fn Vm.alloc(mut vm: Vm, move o: Obj) -> u32 {
+    vm.fresh += 1 + o.items.len() / 8
+    if vm.free.len() > 0 {
+        let i = vm.free[vm.free.len() - 1]
+        vm.free.truncate(vm.free.len() - 1)
+        let _ = std.mem.replace(mut vm.heap[i.to_u64()], move o)
+        return i
+    }
+    vm.heap.push(move o)
+    (vm.heap.len() - 1).to_u32()
+}
+
+fn Vm.text(mut vm: Vm, move s: str) -> Value { .Text(vm.alloc(Obj { tag: .Text, text: move s })) }
+fn Vm.list(mut vm: Vm, move items: Vec<Value>) -> Value { .List(vm.alloc(Obj { tag: .Items, items: move items })) }
+fn Vm.tuple(mut vm: Vm, move items: Vec<Value>) -> Value { .Tuple(vm.alloc(Obj { tag: .Items, items: move items })) }
+
+fn id_of(v: Value) -> Option<u32> {
+    match v {
+        .Text(i) => .Some(i), .List(i) => .Some(i), .Tuple(i) => .Some(i), .Dict(i) => .Some(i),
+        _ => .None,
+    }
+}
+
+/// Сборка мусора: всё, до чего нельзя дотянуться со стека и из переменных, освобождается.
+fn Vm.collect(mut vm: Vm) {
+    let todo: Vec<u32> = []
+    for v in vm.lits { if id_of(v) is .Some(i) { todo.push(i) } }
+    for v in vm.globals { if id_of(v) is .Some(i) { todo.push(i) } }
+    for v in vm.stack { if id_of(v) is .Some(i) { todo.push(i) } }
+    for d in vm.defaults { for v in d { if id_of(v) is .Some(i) { todo.push(i) } } }
+    let cells: u64 = 0
+    while todo.len() > 0 {
+        let i = todo[todo.len() - 1].to_u64()
+        todo.truncate(todo.len() - 1)
+        if vm.heap[i].mark { continue }
+        vm.heap[i].mark = true
+        cells += 1 + vm.heap[i].items.len() + vm.heap[i].vals.len() + vm.heap[i].text.len() / 16
+        for v in vm.heap[i].items { if id_of(v) is .Some(k) { todo.push(k) } }
+        for v in vm.heap[i].vals { if id_of(v) is .Some(k) { todo.push(k) } }
+    }
+    for i in 0..vm.heap.len() {
+        if vm.heap[i].mark {
+            vm.heap[i].mark = false
+        } else if !(vm.heap[i].tag is .Free) {
+            let _ = std.mem.replace(mut vm.heap[i], Obj { tag: .Free })
+            vm.free.push(i.to_u32())
+        }
+    }
+    vm.fresh = 0
+    if cells > MAX_CELLS {
+        vm.life = .Failed
+        vm.error = .Some(Oops { line: vm.line, msg: "Память робота переполнена: какой-то список растёт без остановки" })
+    }
+}
+
+fn Vm.str_at(vm: Vm, i: u32) -> view str from { vm } { vm.heap[i.to_u64()].text }
+fn Vm.items_at(vm: Vm, i: u32) -> [Value] from { vm } { vm.heap[i.to_u64()].items.view_of() }
+
+// ---- стек ----
+
+fn Vm.push(mut vm: Vm, v: Value) { vm.stack.push(v) }
+
+fn Vm.pop(mut vm: Vm) -> Value {
+    let n = vm.stack.len()
+    if n == 0 { return .Nil }
+    let v = vm.stack[n - 1]
+    vm.stack.truncate(n - 1)
+    v
+}
+
+fn Vm.top(vm: Vm, back: u64) -> Value {
+    let n = vm.stack.len()
+    if back >= n { .Nil } else { vm.stack[n - 1 - back] }
+}
+
+/// Последние `n` значений стека, снятые с него.
+fn Vm.take(mut vm: Vm, n: u64) -> Vec<Value> {
+    let len = vm.stack.len()
+    let from = if n > len { 0 } else { len - n }
+    let out: Vec<Value> = Vec.with_capacity<Value>(n)
+    for i in from..len { out.push(vm.stack[i]) }
+    vm.stack.truncate(from)
+    move out
+}
+
+// ---- главный цикл ----
+
+fn Vm.loop_ops(mut vm: Vm) fails { Fault } {
+    while vm.fuel > 0 {
+        vm.fuel -= 1
+        let ins = vm.prog.code[vm.pc]
+        vm.line = ins.line
+        vm.pc += 1
+        match ins.op {
+            .Const => { let v = vm.lits[ins.a.to_u64()]; vm.push(v) },
+            .Pop => { let _ = vm.pop() },
+            .Dup => { let v = vm.top(0); vm.push(v) },
+            .Dup2 => { let a = vm.top(1); let b = vm.top(0); vm.push(a); vm.push(b) },
+            .RotDup => {
+                let b = vm.pop()
+                let a = vm.pop()
+                vm.push(b)
+                vm.push(a)
+                vm.push(b)
+            },
+            .SwapPop => { let r = vm.pop(); let _ = vm.pop(); vm.push(r) },
+            .PopLoop => { let _ = vm.pop(); let _ = vm.pop() },
+            .LoadGlobal => {
+                let v = vm.globals[ins.a.to_u64()]
+                if v is .Unset {
+                    let name = vm.prog.globals[ins.a.to_u64()].clone()
+                    fail fault("Переменная «$name» используется раньше, чем ей дали значение")
+                }
+                vm.push(v)
+            },
+            .StoreGlobal => { let v = vm.pop(); vm.globals[ins.a.to_u64()] = v },
+            .LoadLocal => {
+                let v = vm.stack[vm.base() + ins.a.to_u64()]
+                if v is .Unset { fail vm.unset_local(ins.a.to_u64()) }
+                vm.push(v)
+            },
+            .StoreLocal => { let v = vm.pop(); let at = vm.base() + ins.a.to_u64(); vm.stack[at] = v },
+            .LoadUnset => vm.push(.Unset),
+            .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr => {
+                let b = vm.pop()
+                let a = vm.pop()
+                let r = vm.arith(ins.op, a, b)?
+                vm.push(r)
+            },
+            .Neg => {
+                let v = vm.pop()
+                match v {
+                    .Num(x) => vm.push(.Num(-x)),
+                    _ => {
+                        let .Some(i) = int_of(v) else { fail fault("Минус можно поставить только перед числом, а здесь ${kind_name(v)}") }
+                        vm.push(.Int(0 - i))
+                    },
+                }
+            },
+            .Pos => { if num_of(vm.top(0)) is .None { fail fault("Плюс можно поставить только перед числом") } },
+            .Not => { let v = vm.pop(); let t = vm.truth(v); vm.push(.Bool(!t)) },
+            .Inv => {
+                let .Some(i) = int_of(vm.pop()) else { fail fault("Знак ~ работает только с целыми числами") }
+                vm.push(.Int(-1 - i))
+            },
+            .Lt | .Le | .Gt | .Ge => {
+                let b = vm.pop()
+                let a = vm.pop()
+                let o = vm.compare(a, b)?
+                let r = match ins.op {
+                    .Lt => o is .Some(.Less),
+                    .Le => o is .Some(.Less) | .Some(.Equal),
+                    .Gt => o is .Some(.Greater),
+                    _ => o is .Some(.Greater) | .Some(.Equal),
+                }
+                vm.push(.Bool(r))
+            },
+            .Eq => { let b = vm.pop(); let a = vm.pop(); let r = vm.same(a, b, 0); vm.push(.Bool(r)) },
+            .Ne => { let b = vm.pop(); let a = vm.pop(); let r = vm.same(a, b, 0); vm.push(.Bool(!r)) },
+            .Is | .IsNot => {
+                let b = vm.pop()
+                let a = vm.pop()
+                let r = identical(a, b)
+                vm.push(.Bool(if ins.op is .Is { r } else { !r }))
+            },
+            .In | .NotIn => {
+                let b = vm.pop()
+                let a = vm.pop()
+                let r = vm.contains(b, a)?
+                vm.push(.Bool(if ins.op is .In { r } else { !r }))
+            },
+            .Jump => { vm.pc = ins.a.to_u64() },
+            .JumpFalse => { let v = vm.pop(); if !vm.truth(v) { vm.pc = ins.a.to_u64() } },
+            .JumpFalseKeep => { if vm.truth(vm.top(0)) { let _ = vm.pop() } else { vm.pc = ins.a.to_u64() } },
+            .JumpTrueKeep => { if vm.truth(vm.top(0)) { vm.pc = ins.a.to_u64() } else { let _ = vm.pop() } },
+            .MakeFunc => {
+                let d = vm.take(ins.b.to_u64())
+                let _ = std.mem.replace(mut vm.defaults[ins.a.to_u64()], move d)
+                vm.push(.Func(ins.a.to_u32()))
+            },
+            .Call => vm.call(ins.a.to_u64())?,
+            .CallNative => {
+                let args = vm.take(ins.b.to_u64())
+                let r = vm.native(NATIVES[ins.a.to_u64()].id, args)?
+                vm.push(r)
+            },
+            .CallMethod => {
+                let args = vm.take(ins.b.to_u64())
+                let target = vm.pop()
+                let r = vm.method(METHODS[ins.a.to_u64()].1, METHODS[ins.a.to_u64()].0, target, args)?
+                vm.push(r)
+            },
+            .Return => {
+                let v = vm.pop()
+                let f = vm.frames.pop() ?? Frame { ret: 0, base: 1, func: 0 }
+                vm.stack.truncate(f.base - 1)
+                vm.push(v)
+                vm.pc = f.ret
+            },
+            .MakeList => { let items = vm.take(ins.a.to_u64()); let v = vm.list(move items); vm.push(v) },
+            .MakeTuple => { let items = vm.take(ins.a.to_u64()); let v = vm.tuple(move items); vm.push(v) },
+            .MakeDict => vm.make_dict(ins.a.to_u64())?,
+            .Index => { let i = vm.pop(); let o = vm.pop(); let v = vm.index(o, i)?; vm.push(v) },
+            .SetIndex => { let v = vm.pop(); let i = vm.pop(); let o = vm.pop(); vm.set_index(o, i, v)? },
+            .StoreAt => { let i = vm.pop(); let o = vm.pop(); let v = vm.pop(); vm.set_index(o, i, v)? },
+            .Slice => {
+                let step = vm.pop()
+                let to = vm.pop()
+                let from = vm.pop()
+                let o = vm.pop()
+                let v = vm.slice(o, from, to, step)?
+                vm.push(v)
+            },
+            .Unpack => {
+                let v = vm.pop()
+                let items = vm.items_of(v, "разложить по переменным")?
+                let want = ins.a.to_u64()
+                if items.len() != want { fail fault("Слева переменных: $want, а значений справа: ${items.len()}") }
+                for k in 0..want { vm.push(items[want - 1 - k]) }
+            },
+            .Iter => {
+                let v = vm.pop()
+                let r: Value = match v {
+                    .Range { .. } | .List(_) | .Tuple(_) | .Text(_) => v,
+                    .Dict(i) => { let keys = vm.heap[i.to_u64()].items.clone(); vm.list(move keys) },
+                    .Int(_) => fail fault("Число нельзя перебрать циклом for. Нужен range: for i in range(5):"),
+                    _ => fail fault("Перебрать циклом for можно список, строку или range, а здесь ${kind_name(v)}"),
+                }
+                vm.push(r)
+                vm.push(.Int(0))
+            },
+            .ForIter => {
+                let at = vm.pop()
+                let i = int_of(at) ?? 0
+                let from = vm.top(0)
+                let next = vm.element(from, i)
+                if next is .Some(found) {
+                    vm.push(.Int(found.1))
+                    vm.push(found.0)
+                } else {
+                    let _ = vm.pop()
+                    vm.pc = ins.a.to_u64()
+                }
+            },
+            .ListAppend => {
+                let v = vm.pop()
+                // под элементом у каждого цикла лежат номер и источник, а ещё ниже — сам список
+                if vm.top(ins.a.to_u64() * 2) is .List(i) {
+                    if vm.heap[i.to_u64()].items.len() >= MAX_ITEMS { fail fault("Слишком длинный список") }
+                    vm.heap[i.to_u64()].items.push(v)
+                }
+            },
+            .Format => {
+                let v = vm.pop()
+                let spec = if vm.prog.lits[ins.a.to_u64()] is .Text(s) { s.clone() } else { "" }
+                let s = vm.format(v, spec)?
+                let t = vm.text(move s)
+                vm.push(t)
+            },
+            .Join => {
+                let parts = vm.take(ins.a.to_u64())
+                let s = ""
+                for p in parts { if p is .Text(i) { s.push(vm.str_at(i)) } }
+                if s.len() > MAX_TEXT { fail fault("Слишком длинная строка") }
+                let t = vm.text(move s)
+                vm.push(t)
+            },
+            .Halt => {
+                vm.life = .Done
+                vm.port.motor_left = 0.0
+                vm.port.motor_right = 0.0
+                return
+            },
+        }
+        if vm.stack.len() > 20000 { fail fault("Слишком много вложенных вычислений") }
+    }
+}
+
+fn Vm.base(vm: Vm) -> u64 { if vm.frames.is_empty() { 0 } else { vm.frames[vm.frames.len() - 1].base } }
+
+fn Vm.unset_local(vm: Vm, slot: u64) -> Fault {
+    let f = if vm.frames.is_empty() { 0 } else { vm.frames[vm.frames.len() - 1].func }
+    let name = vm.prog.funcs[f.to_u64()].names.get_cloned(slot) ?? "?"
+    if position(vm.prog.globals, name) is .Some(_) {
+        return fault("Функция меняет «$name», но это её собственная переменная. Чтобы менять общую, добавь в начало функции: global $name")
+    }
+    fault("Переменная «$name» в функции используется раньше, чем ей дали значение")
+}
+
+fn Vm.call(mut vm: Vm, n: u64) fails { Fault } {
+    let .Func(f) = vm.top(n) else { fail fault("Это не функция: вызвать нельзя (${kind_name(vm.top(n))})") }
+    let fi = f.to_u64()
+    if vm.frames.len() >= MAX_FRAMES { fail fault("Функция вызывает сама себя слишком много раз") }
+    let params = vm.prog.funcs[fi].params.len()
+    let name = vm.prog.funcs[fi].name.clone()
+    if n != params { fail fault("Функция $name ждёт значений: $params, а получила $n") }
+    let base = vm.stack.len() - n
+    let given = vm.defaults[fi].len()
+    for i in 0..params {
+        if !(vm.stack[base + i] is .Unset) { continue }
+        if i + given < params { fail fault("Функции $name не хватает значения «${vm.prog.funcs[fi].params[i]}»") }
+        let d = vm.defaults[fi][i + given - params]
+        vm.stack[base + i] = d
+    }
+    for _ in params..vm.prog.funcs[fi].locals.to_u64() { vm.push(.Unset) }
+    vm.frames.push(Frame { ret: vm.pc, base, func: f })
+    vm.pc = vm.prog.funcs[fi].entry.to_u64()
+}
+
+// ---- значения ----
+
+pub fn kind_name(v: Value) -> str {
+    match v {
+        .Nil | .Unset => "None (ничего)", .Bool(_) => "True или False", .Int(_) => "число", .Num(_) => "дробное число",
+        .Range { .. } => "range", .Text(_) => "строка", .List(_) => "список", .Tuple(_) => "кортеж", .Dict(_) => "словарь", .Func(_) => "функция",
+    }
+}
+
+fn int_of(v: Value) -> Option<i64> {
+    match v {
+        .Int(i) => .Some(i),
+        .Bool(b) => .Some(if b { 1 } else { 0 }),
+        _ => .None,
+    }
+}
+
+fn num_of(v: Value) -> Option<f64> {
+    match v {
+        .Num(x) => .Some(x),
+        .Int(i) => .Some(i.to_f64()),
+        .Bool(b) => .Some(if b { 1.0 } else { 0.0 }),
+        _ => .None,
+    }
+}
+
+fn Vm.truth(vm: Vm, v: Value) -> bool {
+    match v {
+        .Nil | .Unset => false,
+        .Bool(b) => b,
+        .Int(i) => i != 0,
+        .Num(x) => x != 0.0,
+        .Range { from, to, step } => range_len(from, to, step) > 0,
+        .Text(i) => vm.str_at(i).len() > 0,
+        .List(i) => vm.items_at(i).len() > 0,
+        .Tuple(i) => vm.items_at(i).len() > 0,
+        .Dict(i) => vm.items_at(i).len() > 0,
+        .Func(_) => true,
+    }
+}
+
+fn identical(a: Value, b: Value) -> bool {
+    match a {
+        .Nil => b is .Nil,
+        .Bool(x) => if b is .Bool(y) { x == y } else { false },
+        .Int(x) => if b is .Int(y) { x == y } else { false },
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        _ => if id_of(a) is .Some(i) { (id_of(b) ?? 4294967295) == i } else { false },
+    }
+}
+
+fn Vm.same(vm: Vm, a: Value, b: Value, depth: u32) -> bool {
+    if num_of(a) is .Some(x) {
+        if num_of(b) is .Some(y) { return x == y }
+        return false
+    }
+    if a is .Text(i) { return if b is .Text(j) { vm.str_at(i) == vm.str_at(j) } else { false } }
+    if depth > 8 { return false }
+    let pair: Option<(u32, u32)> = if a is .List(i) {
+        if b is .List(j) { .Some((i, j)) } else { .None }
+    } else if a is .Tuple(i) {
+        if b is .Tuple(j) { .Some((i, j)) } else { .None }
+    } else { .None }
+    if pair is .Some(p) {
+        let x = vm.items_at(p.0)
+        let y = vm.items_at(p.1)
+        if x.len() != y.len() { return false }
+        for k in 0..x.len() { if !vm.same(x[k], y[k], depth + 1) { return false } }
+        return true
+    }
+    identical(a, b)
+}
+
+/// Порядок двух значений; None — числа, которые нельзя сравнить (nan).
+fn Vm.compare(vm: Vm, a: Value, b: Value) -> Option<Ordering> fails { Fault } {
+    if int_of(a) is .Some(x) {
+        if int_of(b) is .Some(y) { return .Some(x.cmp(y)) }
+    }
+    if num_of(a) is .Some(x) {
+        if num_of(b) is .Some(y) {
+            return if x < y { .Some(.Less) } else if x > y { .Some(.Greater) } else if x == y { .Some(.Equal) } else { .None }
+        }
+    }
+    if a is .Text(i) {
+        if b is .Text(j) { return .Some(std.text.cmp(vm.str_at(i), vm.str_at(j))) }
+    }
+    let lists: Option<(u32, u32)> = if a is .List(i) {
+        if b is .List(j) { .Some((i, j)) } else { .None }
+    } else if a is .Tuple(i) {
+        if b is .Tuple(j) { .Some((i, j)) } else { .None }
+    } else { .None }
+    if lists is .Some(p) {
+        let x = vm.items_at(p.0).to_vec()
+        let y = vm.items_at(p.1).to_vec()
+        for k in 0..std.num.min(x.len(), y.len()) {
+            if !vm.same(x[k], y[k], 0) {
+                if id_of(x[k]) is .Some(_) && !(x[k] is .Text(_)) { fail fault("Слишком сложное сравнение списков") }
+                return vm.compare(x[k], y[k])?
+            }
+        }
+        return .Some(x.len().cmp(y.len()))
+    }
+    if a is .Nil || b is .Nil { fail fault("Нельзя сравнить с None: у переменной ещё нет значения") }
+    fail fault("Нельзя сравнить на больше-меньше: слева ${kind_name(a)}, справа ${kind_name(b)}")
+}
+
+fn range_len(from: i32, to: i32, step: i32) -> i64 {
+    let f = from.to_i64()
+    let t = to.to_i64()
+    let s = step.to_i64()
+    if s > 0 { if t <= f { 0 } else { (t - f + s - 1) / s } } else if s < 0 { if t >= f { 0 } else { (f - t - s - 1) / (0 - s) } } else { 0 }
+}
+
+/// Элемент последовательности и место следующего; None — дошли до конца.
+fn Vm.element(mut vm: Vm, from: Value, at: i64) -> Option<(Value, i64)> {
+    match from {
+        .Range { from: f, to, step } => {
+            if at >= range_len(f, to, step) { return .None }
+            .Some((.Int(f.to_i64() + at * step.to_i64()), at + 1))
+        },
+        .List(i) | .Tuple(i) => {
+            let items = vm.items_at(i)
+            if at.to_u64() >= items.len() { return .None }
+            .Some((items[at.to_u64()], at + 1))
+        },
+        .Text(i) => {
+            let s = vm.str_at(i)
+            let p = at.to_u64()
+            if p >= s.len() { return .None }
+            let n: u64 = 1
+            while p + n < s.len() && !s.is_char_boundary(p + n) { n += 1 }
+            let piece = s[p..p + n].clone()
+            .Some((vm.text(move piece), at + n.to_i64()))
+        },
+        _ => .None,
+    }
+}
+
+/// Все элементы любой последовательности.
+fn Vm.items_of(mut vm: Vm, v: Value, why: str) -> Vec<Value> fails { Fault } {
+    match v {
+        .List(i) | .Tuple(i) | .Dict(i) => return vm.items_at(i).to_vec(),
+        .Range { .. } | .Text(_) => {},
+        _ => fail fault("Здесь нужен список, чтобы его $why, а это ${kind_name(v)}"),
+    }
+    let out: Vec<Value> = []
+    let at: i64 = 0
+    while vm.element(v, at) is .Some(found) {
+        if out.len() >= MAX_ITEMS { fail fault("Слишком длинный список: больше $MAX_ITEMS элементов") }
+        out.push(found.0)
+        at = found.1
+    }
+    vm.fuel -= (out.len() / 8).to_i64()
+    move out
+}
+
+fn Vm.contains(mut vm: Vm, where_: Value, what: Value) -> bool fails { Fault } {
+    if where_ is .Text(i) {
+        let .Text(j) = what else { fail fault("В строке можно искать только строку") }
+        let needle = vm.str_at(j).to_owned()
+        return vm.str_at(i).contains(needle)
+    }
+    let items = vm.items_of(where_, "проверить через in")?
+    for x in items { if vm.same(x, what, 0) { return true } }
+    false
+}
+
+// ---- арифметика ----
+
+fn floor_div(a: i64, b: i64) -> i64 fails { Fault } {
+    if a == std.i64.MIN && b == -1 { fail fault("Слишком большое число") }
+    let q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+fn Vm.arith(mut vm: Vm, op: Op, a: Value, b: Value) -> Value fails { Fault } {
+    if a is .Int(x) {
+        if b is .Int(y) { return int_arith(op, x, y)? }
+    }
+    if num_of(a) is .Some(x) {
+        if num_of(b) is .Some(y) {
+            if int_of(a) is .Some(i) {
+                if int_of(b) is .Some(j) { return int_arith(op, i, j)? }
+            }
+            return .Num(real_arith(op, x, y)?)
+        }
+    }
+    if op is .Add {
+        if a is .Text(i) {
+            if b is .Text(j) {
+                let s = vm.str_at(i).to_owned()
+                s.push(vm.str_at(j).to_owned())
+                if s.len() > MAX_TEXT { fail fault("Слишком длинная строка") }
+                return vm.text(move s)
+            }
+            if num_of(b) is .Some(_) { fail fault("Нельзя сложить строку и число. Преврати число в строку: str(...)") }
+        }
+        if b is .Text(_) && num_of(a) is .Some(_) { fail fault("Нельзя сложить число и строку. Преврати число в строку: str(...)") }
+        if a is .List(i) {
+            if b is .List(j) {
+                let items = vm.items_at(i).to_vec()
+                for v in vm.items_at(j) { items.push(v) }
+                if items.len() > MAX_ITEMS { fail fault("Слишком длинный список") }
+                return vm.list(move items)
+            }
+            fail fault("К списку можно прибавить только список. Чтобы добавить один элемент, есть append")
+        }
+    }
+    if op is .Mul {
+        if int_of(b) is .Some(n) { if vm.repeated(a, n)? is .Some(v) { return v } }
+        if int_of(a) is .Some(n) { if vm.repeated(b, n)? is .Some(v) { return v } }
+    }
+    let sign = match op {
+        .Add => "+", .Sub => "-", .Mul => "*", .Div => "/", .FloorDiv => "//", .Mod => "%", .Pow => "**",
+        .BitAnd => "&", .BitOr => "|", .BitXor => "^", .Shl => "<<", _ => ">>",
+    }
+    if a is .Nil || b is .Nil { fail fault("Нельзя посчитать «$sign»: одно из значений — None. Возможно, функция ничего не вернула (нет return)") }
+    fail fault("Знак «$sign» не подходит: слева ${kind_name(a)}, справа ${kind_name(b)}")
+}
+
+fn Vm.repeated(mut vm: Vm, v: Value, n: i64) -> Option<Value> fails { Fault } {
+    let times = std.num.clamp(n, 0, 1000000).to_u64()
+    match v {
+        .Text(i) => {
+            if vm.str_at(i).len() * times > MAX_TEXT { fail fault("Слишком длинная строка") }
+            let one = vm.str_at(i).to_owned()
+            let s = one.repeat(times)
+            .Some(vm.text(move s))
+        },
+        .List(i) => {
+            let items = vm.items_at(i).to_vec()
+            if items.len() * times > MAX_ITEMS { fail fault("Слишком длинный список: больше $MAX_ITEMS элементов") }
+            let out: Vec<Value> = []
+            for _ in 0..times { for x in items { out.push(x) } }
+            .Some(vm.list(move out))
+        },
+        _ => .None,
+    }
+}
+
+fn int_arith(op: Op, x: i64, y: i64) -> Value fails { Fault } {
+    let big = "Получилось слишком большое число"
+    match op {
+        .Add => .Int(x.checked_add(y) catch { _ => fail fault(big) }),
+        .Sub => .Int(x.checked_sub(y) catch { _ => fail fault(big) }),
+        .Mul => .Int(x.checked_mul(y) catch { _ => fail fault(big) }),
+        .Div => {
+            if y == 0 { fail fault("На ноль делить нельзя") }
+            .Num(x.to_f64() / y.to_f64())
+        },
+        .FloorDiv => {
+            if y == 0 { fail fault("На ноль делить нельзя") }
+            .Int(floor_div(x, y)?)
+        },
+        .Mod => {
+            if y == 0 { fail fault("Остаток от деления на ноль не существует") }
+            if y == -1 { return .Int(0) }
+            let r = x % y
+            .Int(if r != 0 && (r < 0) != (y < 0) { r + y } else { r })
+        },
+        .Pow => {
+            if y < 0 {
+                if x == 0 { fail fault("На ноль делить нельзя") }
+                return .Num(std.f64.pow(x.to_f64(), y.to_f64()))
+            }
+            if y > 64 && x != 0 && x != 1 && x != -1 { fail fault(big) }
+            let acc: i64 = 1
+            let turns = if y > 64 { 64 + y % 2 } else { y }
+            for _ in 0..turns { acc = acc.checked_mul(x) catch { _ => fail fault(big) } }
+            .Int(acc)
+        },
+        .BitAnd => .Int(x & y),
+        .BitOr => .Int(x | y),
+        .BitXor => .Int(x ^ y),
+        .Shl => {
+            if y < 0 || y > 62 { fail fault(big) }
+            let r = x.checked_mul(1i64 << y) catch { _ => fail fault(big) }
+            .Int(r)
+        },
+        _ => {
+            if y < 0 { fail fault("Сдвиг не бывает отрицательным") }
+            .Int(x >> std.num.min(y, 63))
+        },
+    }
+}
+
+/// Целая часть и остаток дробных чисел так же, как в CPython, вместе со знаком нуля.
+fn real_divmod(x: f64, y: f64) -> (f64, f64) {
+    let m = x % y
+    let q = (x - m) / y
+    if m != 0.0 {
+        if (y < 0.0) != (m < 0.0) { m += y; q -= 1.0 }
+    } else {
+        m = std.f64.copysign(0.0, y)
+    }
+    if q == 0.0 { return (std.f64.copysign(0.0, x / y), m) }
+    let f = q.floor()
+    if q - f > 0.5 { f += 1.0 }
+    (f, m)
+}
+
+fn real_arith(op: Op, x: f64, y: f64) -> f64 fails { Fault } {
+    match op {
+        .Add => x + y,
+        .Sub => x - y,
+        .Mul => x * y,
+        .Div => { if y == 0.0 { fail fault("На ноль делить нельзя") }; x / y },
+        .FloorDiv => { if y == 0.0 { fail fault("На ноль делить нельзя") }; real_divmod(x, y).0 },
+        .Mod => { if y == 0.0 { fail fault("Остаток от деления на ноль не существует") }; real_divmod(x, y).1 },
+        .Pow => {
+            let r = std.f64.pow(x, y)
+            if r.is_nan() { fail fault("Такую степень посчитать нельзя") }
+            r
+        },
+        _ => fail fault("Этот знак работает только с целыми числами"),
+    }
+}
+
+// ---- списки, строки, словари ----
+
+fn char_count(s: str) -> i64 {
+    let n: i64 = 0
+    for i in 0..s.len() { if (s.byte(i) & 0xC0) != 0x80 { n += 1 } }
+    n
+}
+
+/// Байт, с которого начинается символ номер `n`.
+fn char_offset(s: str, n: i64) -> u64 {
+    let seen: i64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xC0) != 0x80 {
+            if seen == n { return i }
+            seen += 1
+        }
+    }
+    s.len()
+}
+
+/// Номер элемента с учётом отрицательных: -1 — последний.
+fn place(i: i64, len: i64, what: str) -> i64 fails { Fault } {
+    let at = if i < 0 { i + len } else { i }
+    if at >= 0 && at < len { return at }
+    if len == 0 { fail fault("$what: пусто, элемента с номером $i нет") }
+    fail fault("$what: элементов $len, номера от 0 до ${len - 1}, а нужен номер $i")
+}
+
+fn Vm.find_key(vm: Vm, dict: u32, key: Value) -> Option<u64> {
+    let keys = vm.items_at(dict)
+    for k in 0..keys.len() { if vm.same(keys[k], key, 0) { return .Some(k) } }
+    .None
+}
+
+fn Vm.index(mut vm: Vm, o: Value, i: Value) -> Value fails { Fault } {
+    if o is .Dict(d) {
+        let .Some(k) = vm.find_key(d, i) else { fail fault("В словаре нет ключа ${vm.repr(i, 0)}") }
+        return vm.heap[d.to_u64()].vals[k]
+    }
+    if !(o is .List(_) | .Tuple(_) | .Text(_) | .Range { .. }) {
+        fail fault("Квадратные скобки работают со списком или строкой, а здесь ${kind_name(o)}")
+    }
+    let .Some(n) = int_of(i) else { fail fault("Номер элемента должен быть целым числом, а здесь ${kind_name(i)}") }
+    match o {
+        .List(l) | .Tuple(l) => {
+            let items = vm.items_at(l)
+            let at = place(n, items.len().to_i64(), "В списке")?
+            items[at.to_u64()]
+        },
+        .Text(t) => {
+            let len = char_count(vm.str_at(t))
+            let at = place(n, len, "В строке")?
+            let s = vm.str_at(t)
+            let from = char_offset(s, at)
+            let to = char_offset(s, at + 1)
+            let piece = s[from..to].clone()
+            vm.text(move piece)
+        },
+        .Range { from, to, step } => {
+            let at = place(n, range_len(from, to, step), "В range")?
+            .Int(from.to_i64() + at * step.to_i64())
+        },
+        _ => .Nil,
+    }
+}
+
+fn Vm.set_index(mut vm: Vm, o: Value, i: Value, v: Value) fails { Fault } {
+    if o is .Dict(d) {
+        if i is .List(_) | .Dict(_) { fail fault("Список не может быть ключом словаря") }
+        if vm.find_key(d, i) is .Some(k) {
+            vm.heap[d.to_u64()].vals[k] = v
+        } else {
+            if vm.heap[d.to_u64()].items.len() >= 1000 { fail fault("Слишком большой словарь") }
+            vm.heap[d.to_u64()].items.push(i)
+            vm.heap[d.to_u64()].vals.push(v)
+        }
+        return
+    }
+    if o is .Text(_) { fail fault("Букву внутри строки заменить нельзя: собери новую строку") }
+    if o is .Tuple(_) { fail fault("Кортеж изменить нельзя. Нужен список: квадратные скобки") }
+    let .List(l) = o else { fail fault("Записать по номеру можно только в список или словарь, а здесь ${kind_name(o)}") }
+    let .Some(n) = int_of(i) else { fail fault("Номер элемента должен быть целым числом, а здесь ${kind_name(i)}") }
+    let at = place(n, vm.items_at(l).len().to_i64(), "В списке")?
+    vm.heap[l.to_u64()].items[at.to_u64()] = v
+}
+
+fn Vm.make_dict(mut vm: Vm, n: u64) fails { Fault } {
+    let flat = vm.take(n * 2)
+    let d = vm.alloc(Obj { tag: .Dict })
+    for k in 0..n { vm.set_index(.Dict(d), flat[k * 2], flat[k * 2 + 1])? }
+    vm.push(.Dict(d))
+}
+
+fn Vm.slice(mut vm: Vm, o: Value, from: Value, to: Value, step: Value) -> Value fails { Fault } {
+    if !(o is .List(_) | .Tuple(_) | .Text(_) | .Range { .. }) { fail fault("Срез [:] работает со списком или строкой, а здесь ${kind_name(o)}") }
+    for v in [from, to, step] {
+        if !(v is .Nil) && int_of(v) is .None { fail fault("Границы среза должны быть целыми числами") }
+    }
+    let s = int_of(step) ?? 1
+    if s == 0 { fail fault("Шаг среза не может быть нулём") }
+    let items = vm.items_of(o, "разрезать")?
+    let len = items.len().to_i64()
+    let lo: i64 = if s > 0 { 0 } else { -1 }
+    let hi: i64 = if s > 0 { len } else { len - 1 }
+    let a = if int_of(from) is .Some(f) { std.num.clamp(if f < 0 { f.wrapping_add(len) } else { f }, lo, std.num.max(hi, lo)) } else if s > 0 { 0 } else { len - 1 }
+    let b = if int_of(to) is .Some(t) { std.num.clamp(if t < 0 { t.wrapping_add(len) } else { t }, lo, std.num.max(hi, lo)) } else if s > 0 { len } else { -1 }
+    let out: Vec<Value> = []
+    let i = a
+    let stride = std.num.clamp(s, -1000000, 1000000)
+    while (s > 0 && i < b) || (s < 0 && i > b) {
+        if i >= 0 && i < len { out.push(items[i.to_u64()]) }
+        i += stride
+    }
+    match o {
+        .Text(_) => {
+            let text = ""
+            for v in out { if v is .Text(k) { text.push(vm.str_at(k)) } }
+            vm.text(move text)
+        },
+        .Tuple(_) => vm.tuple(move out),
+        _ => vm.list(move out),
+    }
+}
+
+fn Vm.sorted(vm: Vm, move items: Vec<Value>) -> Vec<Value> fails { Fault } {
+    // сначала проверяем, что всё сравнимо: внутри сортировки падать нельзя
+    for k in 1..std.num.max(items.len(), 1) { let _ = vm.compare(items[0], items[k])? }
+    items.sort_by { a, b => (vm.compare(a, b) ?? .Some(.Equal)) ?? .Equal }
+    move items
+}
+
+fn Vm.method(mut vm: Vm, m: Method, name: str, target: Value, args: Vec<Value>) -> Value fails { Fault } {
+    match target {
+        .List(l) => vm.list_method(m, name, l.to_u64(), args)?,
+        .Tuple(l) => {
+            if m is .Index | .Count { return vm.list_method(m, name, l.to_u64(), args)? }
+            fail fault("У кортежа нет .$name: его нельзя менять. Нужен список")
+        },
+        .Text(t) => vm.text_method(m, name, vm.str_at(t).to_owned(), args)?,
+        .Dict(d) => vm.dict_method(m, name, d, args)?,
+        .Nil => fail fault("У None нет действия .$name: у переменной нет значения"),
+        _ => fail fault("У значения «${kind_name(target)}» нет действия .$name"),
+    }
+}
+
+fn Vm.list_method(mut vm: Vm, m: Method, name: str, l: u64, args: Vec<Value>) -> Value fails { Fault } {
+    let len = vm.heap[l].items.len()
+    match m {
+        .Append => {
+            if len >= MAX_ITEMS { fail fault("Слишком длинный список: больше $MAX_ITEMS элементов") }
+            vm.heap[l].items.push(args[0])
+            vm.fresh += 1
+            .Nil
+        },
+        .Pop => {
+            if len == 0 { fail fault("Список пустой, забрать из него нечего") }
+            let at = if args.is_empty() { len.to_i64() - 1 } else {
+                place(int_of(args[0]) ?? fail fault("Номер элемента должен быть целым числом"), len.to_i64(), "В списке")?
+            }
+            let v = vm.heap[l].items[at.to_u64()]
+            vm.remove_at(l, at.to_u64())
+            v
+        },
+        .Insert => {
+            if len >= MAX_ITEMS { fail fault("Слишком длинный список") }
+            let n = int_of(args[0]) ?? fail fault("Номер элемента должен быть целым числом")
+            let at = std.num.clamp(if n < 0 { n.wrapping_add(len.to_i64()) } else { n }, 0, len.to_i64()).to_u64()
+            vm.heap[l].items.push(args[1])
+            let i = len
+            while i > at {
+                let v = vm.heap[l].items[i - 1]
+                vm.heap[l].items[i] = v
+                i -= 1
+            }
+            vm.heap[l].items[at] = args[1]
+            .Nil
+        },
+        .Remove | .Index => {
+            for i in 0..len {
+                if vm.same(vm.heap[l].items[i], args[0], 0) {
+                    if m is .Index { return .Int(i.to_i64()) }
+                    vm.remove_at(l, i)
+                    return .Nil
+                }
+            }
+            fail fault("В списке нет значения ${vm.repr(args[0], 0)}")
+        },
+        .Count => {
+            let n: i64 = 0
+            for i in 0..len { if vm.same(vm.heap[l].items[i], args[0], 0) { n += 1 } }
+            .Int(n)
+        },
+        .Sort => {
+            let items = vm.sorted(vm.heap[l].items.clone())?
+            if args.len() > 0 && vm.truth(args[0]) { items.reverse() }
+            vm.heap[l].items = move items
+            .Nil
+        },
+        .Reverse => { vm.heap[l].items.reverse(); .Nil },
+        .Clear => { vm.heap[l].items.clear(); .Nil },
+        .Extend => {
+            let more = vm.items_of(args[0], "добавить")?
+            if len + more.len() > MAX_ITEMS { fail fault("Слишком длинный список") }
+            for v in more { vm.heap[l].items.push(v) }
+            .Nil
+        },
+        .Copy => { let items = vm.heap[l].items.clone(); vm.list(move items) },
+        _ => fail fault("У списка нет действия .$name"),
+    }
+}
+
+fn Vm.remove_at(mut vm: Vm, l: u64, at: u64) {
+    let len = vm.heap[l].items.len()
+    for i in at + 1..len {
+        let v = vm.heap[l].items[i]
+        vm.heap[l].items[i - 1] = v
+    }
+    vm.heap[l].items.truncate(len - 1)
+}
+
+fn Vm.text_arg(vm: Vm, v: Value) -> str fails { Fault } {
+    if v is .Text(i) { return vm.str_at(i).to_owned() }
+    fail fault("Здесь нужна строка, а не ${kind_name(v)}")
+}
+
+fn Vm.text_method(mut vm: Vm, m: Method, name: str, s: str, args: Vec<Value>) -> Value fails { Fault } {
+    match m {
+        .Upper => vm.text(s.upper()),
+        .Lower => vm.text(s.lower()),
+        .Strip => vm.text(s.trim()),
+        .Replace => {
+            let from = vm.text_arg(args[0])?
+            let to = vm.text_arg(args[1])?
+            if from.is_empty() { fail fault("Заменять можно только непустую строку") }
+            if s.count(from) * to.len() > MAX_TEXT { fail fault("Слишком длинная строка") }
+            vm.text(s.replace(from, to))
+        },
+        .Split => {
+            let parts: Vec<str> = []
+            if args.is_empty() {
+                for p in s.replace("\n", " ").replace("\t", " ").split(" ") { if !p.is_empty() { parts.push(p.clone()) } }
+            } else {
+                let by = vm.text_arg(args[0])?
+                if by.is_empty() { fail fault("Разделитель не может быть пустым") }
+                parts = s.split(by)
+            }
+            let items: Vec<Value> = []
+            for p in parts { items.push(vm.text(p.clone())) }
+            vm.list(move items)
+        },
+        .Join => {
+            let items = vm.items_of(args[0], "склеить")?
+            let out = ""
+            for i in 0..items.len() {
+                if i > 0 { out.push(s) }
+                if !(items[i] is .Text(_)) { fail fault("Склеить можно только строки, а в списке есть ${kind_name(items[i])}") }
+                out.push(vm.text_arg(items[i])?)
+                if out.len() > MAX_TEXT { fail fault("Слишком длинная строка") }
+            }
+            vm.text(move out)
+        },
+        .Find => {
+            let what = vm.text_arg(args[0])?
+            let at = s.find(what) catch { _ => return .Int(-1) }
+            .Int(char_count(s[0..at].clone()))
+        },
+        .Count => {
+            let what = vm.text_arg(args[0])?
+            .Int(if what.is_empty() { char_count(s) + 1 } else { s.count(what).to_i64() })
+        },
+        .StartsWith => { let what = vm.text_arg(args[0])?; .Bool(s.starts_with(what)) },
+        .EndsWith => { let what = vm.text_arg(args[0])?; .Bool(s.ends_with(what)) },
+        .IsDigit => {
+            for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return .Bool(false) } }
+            .Bool(!s.is_empty())
+        },
+        _ => fail fault("У строки нет действия .$name"),
+    }
+}
+
+fn Vm.dict_method(mut vm: Vm, m: Method, name: str, d: u32, args: Vec<Value>) -> Value fails { Fault } {
+    let i = d.to_u64()
+    match m {
+        .Get => {
+            if vm.find_key(d, args[0]) is .Some(k) { return vm.heap[i].vals[k] }
+            if args.len() > 1 { args[1] } else { .Nil }
+        },
+        .Keys => { let v = vm.heap[i].items.clone(); vm.list(move v) },
+        .Values => { let v = vm.heap[i].vals.clone(); vm.list(move v) },
+        .Items => {
+            let out: Vec<Value> = []
+            for k in 0..vm.heap[i].items.len() {
+                let pair: Vec<Value> = [vm.heap[i].items[k], vm.heap[i].vals[k]]
+                out.push(vm.tuple(move pair))
+            }
+            vm.list(move out)
+        },
+        .Pop => {
+            if args.is_empty() { fail fault("У словаря pop() ждёт ключ") }
+            let .Some(k) = vm.find_key(d, args[0]) else {
+                if args.len() > 1 { return args[1] }
+                fail fault("В словаре нет ключа ${vm.repr(args[0], 0)}")
+            }
+            let v = vm.heap[i].vals[k]
+            vm.remove_at(i, k)
+            let len = vm.heap[i].vals.len()
+            for j in k + 1..len { let x = vm.heap[i].vals[j]; vm.heap[i].vals[j - 1] = x }
+            vm.heap[i].vals.truncate(len - 1)
+            v
+        },
+        .Clear => { vm.heap[i].items.clear(); vm.heap[i].vals.clear(); .Nil },
+        .Copy => {
+            let items = vm.heap[i].items.clone()
+            let vals = vm.heap[i].vals.clone()
+            .Dict(vm.alloc(Obj { tag: .Dict, items: move items, vals: move vals }))
+        },
+        _ => fail fault("У словаря нет действия .$name"),
+    }
+}
+
+// ---- текст ----
+
+/// Дробное число так, как его печатает Python.
+pub fn real_text(x: f64) -> str {
+    if x.is_nan() { return "nan" }
+    if x.is_infinite() { return if x > 0.0 { "inf" } else { "-inf" } }
+    if x == x.trunc() && x.abs() < 1e16 {
+        let n = x.to_i64()
+        return if n == 0 && std.f64.copysign(1.0, x) < 0.0 { "-0.0" } else { "$n.0" }
+    }
+    let s = ""
+    std.text.push_f64_shortest(mut s, x)
+    python_exponent(s)
+}
+
+/// Самая короткая запись числа → запись по правилам Python: степень только от 1e16 и до 1e-05, вида e+16, e-05.
+fn python_exponent(s: str) -> str {
+    let sign = if s.starts_with("-") { "-" } else { "" }
+    let digits = ""
+    let point: i64 = 0
+    let seen = false
+    let power: i64 = 0
+    for i in sign.len()..s.len() {
+        let c = s.byte(i)
+        if c == 'e' || c == 'E' {
+            let tail = s[i + 1..].clone()
+            power = std.num.parse_i64(tail.replace("+", "")) ?? 0
+            break
+        }
+        if c == '.' { seen = true; continue }
+        digits.push_byte(c)
+        if !seen { point += 1 }
+    }
+    let zeros: u64 = 0
+    while zeros + 1 < digits.len() && digits.byte(zeros) == '0' { zeros += 1 }
+    digits = digits[zeros..].clone()
+    point += power - zeros.to_i64()
+    while digits.len() > 1 && digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    let exp = point - 1
+    if exp < -4 || exp >= 16 {
+        let mark = if exp < 0 { "-" } else { "+" }
+        let e = if exp < 0 { 0 - exp } else { exp }
+        let pad = if e < 10 { "0" } else { "" }
+        let rest = if digits.len() > 1 { ".${digits[1..].clone()}" } else { "" }
+        return "$sign${digits[0..1].clone()}${rest}e$mark$pad$e"
+    }
+    if point <= 0 { return "${sign}0.${"0".repeat((0 - point).to_u64())}$digits" }
+    let p = point.to_u64()
+    if p >= digits.len() { return "$sign$digits${"0".repeat(p - digits.len())}.0" }
+    "$sign${digits[0..p].clone()}.${digits[p..].clone()}"
+}
+
+fn quoted(s: str) -> str {
+    let q = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }
+    let body = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
+    if q == "'" { body = body.replace("'", "\\'") }
+    "$q$body$q"
+}
+
+/// Значение как в print.
+pub fn Vm.show(vm: Vm, v: Value) -> str {
+    if v is .Text(i) { return vm.str_at(i).to_owned() }
+    vm.repr(v, 0)
+}
+
+/// Значение как внутри списка: строки в кавычках.
+pub fn Vm.repr(vm: Vm, v: Value, depth: u32) -> str {
+    match v {
+        .Nil | .Unset => "None",
+        .Bool(b) => if b { "True" } else { "False" },
+        .Int(i) => "$i",
+        .Num(x) => real_text(x),
+        .Range { from, to, step } => if step == 1 { "range($from, $to)" } else { "range($from, $to, $step)" },
+        .Text(i) => quoted(vm.str_at(i).to_owned()),
+        .Func(f) => "<функция ${vm.prog.funcs[f.to_u64()].name}>",
+        .List(i) => "[${vm.joined(i, depth)}]",
+        .Tuple(i) => {
+            let one = if vm.items_at(i).len() == 1 { "," } else { "" }
+            "(${vm.joined(i, depth)}$one)"
+        },
+        .Dict(i) => {
+            if depth > 4 { return "{...}" }
+            let s = "{"
+            for k in 0..vm.items_at(i).len() {
+                if k > 0 { s.push(", ") }
+                if s.len() > MAX_TEXT { s.push("..."); break }
+                s.push(vm.repr(vm.heap[i.to_u64()].items[k], depth + 1))
+                s.push(": ")
+                s.push(vm.repr(vm.heap[i.to_u64()].vals[k], depth + 1))
+            }
+            s.push("}")
+            s
+        },
+    }
+}
+
+fn Vm.joined(vm: Vm, i: u32, depth: u32) -> str {
+    if depth > 4 { return "..." }
+    let s = ""
+    for k in 0..vm.items_at(i).len() {
+        if k > 0 { s.push(", ") }
+        if s.len() > MAX_TEXT { s.push("..."); break }
+        s.push(vm.repr(vm.items_at(i)[k], depth + 1))
+    }
+    s
+}
+
+/// Формат из f-строки: {x:.1f}, {n:3d}, {s:>5}, {p:.0%}.
+fn Vm.format(vm: Vm, v: Value, spec: str) -> str fails { Fault } {
+    if spec.is_empty() { return vm.show(v) }
+    let i: u64 = 0
+    let align: u8 = 0
+    let fill: u8 = ' '
+    if spec.len() > 1 && (spec.byte(1) == '<' || spec.byte(1) == '>' || spec.byte(1) == '^') && spec.byte(0) < 128 {
+        fill = spec.byte(0)
+        align = spec.byte(1)
+        i = 2
+    } else if spec.byte(0) == '<' || spec.byte(0) == '>' || spec.byte(0) == '^' {
+        align = spec.byte(0)
+        i = 1
+    }
+    let plus = i < spec.len() && spec.byte(i) == '+'
+    if plus { i += 1 }
+    if i < spec.len() && spec.byte(i) == '0' && align == 0 { fill = '0'; align = '='; i += 1 }
+    let width: u64 = 0
+    while i < spec.len() && spec.byte(i) >= '0' && spec.byte(i) <= '9' && width < 1000 { width = width * 10 + (spec.byte(i) - '0').to_u64(); i += 1 }
+    let digits: Option<u64> = .None
+    if i < spec.len() && spec.byte(i) == '.' {
+        i += 1
+        let d: u64 = 0
+        while i < spec.len() && spec.byte(i) >= '0' && spec.byte(i) <= '9' && d < 100 { d = d * 10 + (spec.byte(i) - '0').to_u64(); i += 1 }
+        digits = .Some(std.num.min(d, 15))
+    }
+    let kind: u8 = if i < spec.len() { spec.byte(i) } else { 0 }
+    if i + 1 < spec.len() || (kind != 0 && kind != 'f' && kind != 'd' && kind != 's' && kind != '%') {
+        fail fault("Не понимаю формат «:$spec». Например, {x:.1f} — один знак после запятой")
+    }
+    let is_text = v is .Text(_)
+    let body = ""
+    if kind == 'f' || kind == '%' || (digits is .Some(_) && !is_text) {
+        let .Some(x) = num_of(v) else { fail fault("Формат «:$spec» нужен числу, а здесь ${kind_name(v)}") }
+        let y = if kind == '%' { x * 100.0 } else { x }
+        if y.abs() < 1e15 { std.text.push_f64_ties_even(mut body, y, (digits ?? 6).to_u8()) } else { body = real_text(y) }
+        if kind == '%' { body.push("%") }
+    } else if kind == 'd' {
+        let .Some(n) = int_of(v) else { fail fault("Формат «:d» нужен целому числу, а здесь ${kind_name(v)}") }
+        body = "$n"
+    } else {
+        body = vm.show(v)
+    }
+    if plus && !is_text && !body.starts_with("-") { body = "+$body" }
+    let len = char_count(body).to_u64()
+    if len >= width { return body }
+    let pad = width - len
+    let fill_text = std.text.from_scalar(fill.to_u32())
+    if align == '=' {
+        let signed = body.starts_with("-") || body.starts_with("+")
+        if signed { return "${body[0..1].clone()}${fill_text.repeat(pad)}${body[1..].clone()}" }
+        return "${fill_text.repeat(pad)}$body"
+    }
+    let side: u8 = if align == 0 { if is_text { '<' } else { '>' } } else { align }
+    let left: u64 = if side == '>' { pad } else if side == '^' { pad / 2 } else { 0 }
+    "${fill_text.repeat(left)}$body${fill_text.repeat(pad - left)}"
+}
+
+// ---- встроенные функции ----
+
+fn need_num(v: Value, what: str) -> f64 fails { Fault } {
+    let .Some(x) = num_of(v) else { fail fault("$what: нужно число, а здесь ${kind_name(v)}") }
+    if x.is_nan() { fail fault("$what: это не число") }
+    x
+}
+
+fn power(args: Vec<Value>, usual: f64, what: str) -> f64 fails { Fault } {
+    let x = if args.is_empty() { usual } else { need_num(args[0], what)? }
+    std.f64.clamp(x, -100.0, 100.0)
+}
+
+fn to_i32_checked(v: Value, what: str) -> i32 fails { Fault } {
+    let .Some(n) = int_of(v) else {
+        fail fault(if v is .Num(_) { "$what: нужно целое число. Деление / даёт дробное, для целого есть //" } else { "$what: нужно целое число, а здесь ${kind_name(v)}" })
+    }
+    if n > 1000000000 || n < -1000000000 { fail fault("$what: слишком большое число") }
+    n.to_i32()
+}
+
+fn Vm.drive(mut vm: Vm, l: f64, r: f64) -> Value {
+    vm.port.motor_left = l
+    vm.port.motor_right = r
+    .Nil
+}
+
+fn tidy(x: f64) -> Value {
+    if x == 100.0 { return .Int(100) }
+    .Num((x * 10.0).round() / 10.0)
+}
+
+fn Vm.native(mut vm: Vm, id: Fn, args: Vec<Value>) -> Value fails { Fault } {
+    match id {
+        .Motors => {
+            let l = std.f64.clamp(need_num(args[0], "motors")?, -100.0, 100.0)
+            let r = std.f64.clamp(need_num(args[1], "motors")?, -100.0, 100.0)
+            vm.drive(l, r)
+        },
+        .Stop => vm.drive(0.0, 0.0),
+        .Forward => { let p = power(args, 100.0, "forward")?; vm.drive(p, p) },
+        .Back => { let p = power(args, 100.0, "back")?; vm.drive(-p, -p) },
+        .Left => { let p = power(args, 60.0, "left")?; vm.drive(-p, p) },
+        .Right => { let p = power(args, 60.0, "right")?; vm.drive(p, -p) },
+        .Wait => {
+            let t = need_num(args[0], "wait")?
+            if t < 0.0 { fail fault("wait: время не бывает отрицательным") }
+            vm.wake = vm.port.time + std.f64.clamp(t, 0.0, 600.0) - 0.000001
+            vm.fuel = 0
+            .Nil
+        },
+        .Distance => tidy(vm.port.front),
+        .DistanceLeft => tidy(vm.port.left),
+        .DistanceRight => tidy(vm.port.right),
+        .LineLeft => .Bool(vm.port.line_left),
+        .LineRight => .Bool(vm.port.line_right),
+        .LineBack => .Bool(vm.port.line_back),
+        .Heading => .Int(vm.port.heading.to_i64() % 360),
+        .Speed => .Num((vm.port.speed * 10.0).round() / 10.0),
+        .Touch => .Bool(vm.port.touch),
+        .Timer => .Num((vm.port.time * 100.0).round() / 100.0),
+        .Print => {
+            if vm.notes.len() >= MAX_NOTES { return .Nil }
+            let s = ""
+            for i in 0..args.len() {
+                if i > 0 { s.push(" ") }
+                s.push(vm.show(args[i]))
+                if s.len() > 400 { break }
+            }
+            if s.len() > 400 { let cut = s.floor_char_boundary(400); s = "${s[0..cut].clone()}…" }
+            if vm.notes.len() == MAX_NOTES - 1 { s = "… дальше журнал не пишется: слишком много записей" }
+            vm.notes.push(Note { time: vm.port.time, text: move s })
+            .Nil
+        },
+        .Len => {
+            match args[0] {
+                .Text(i) => .Int(char_count(vm.str_at(i))),
+                .List(i) | .Tuple(i) | .Dict(i) => .Int(vm.items_at(i).len().to_i64()),
+                .Range { from, to, step } => .Int(range_len(from, to, step)),
+                _ => fail fault("len: длина есть у списка и строки, а здесь ${kind_name(args[0])}"),
+            }
+        },
+        .Abs => {
+            if int_of(args[0]) is .Some(i) { return .Int(if i < 0 { 0 - i } else { i }) }
+            .Num(need_num(args[0], "abs")?.abs())
+        },
+        .Min | .Max => {
+            let what = if id is .Min { "min" } else { "max" }
+            let items = if args.len() == 1 { vm.items_of(args[0], "сравнить в $what")? } else { args.clone() }
+            if items.is_empty() { fail fault("$what: список пустой, выбирать не из чего") }
+            let best = items[0]
+            for i in 1..items.len() {
+                let o = vm.compare(items[i], best)?
+                if (id is .Min && o is .Some(.Less)) || (id is .Max && o is .Some(.Greater)) { best = items[i] }
+            }
+            best
+        },
+        .Sum => {
+            let items = vm.items_of(args[0], "сложить")?
+            let acc: Value = .Int(0)
+            for v in items {
+                if num_of(v) is .None { fail fault("sum: в списке есть не число, а ${kind_name(v)}") }
+                acc = vm.arith(.Add, acc, v)?
+            }
+            acc
+        },
+        .Round => {
+            if args.len() == 1 {
+                if int_of(args[0]) is .Some(i) { return .Int(i) }
+                let x = need_num(args[0], "round")?
+                if x.abs() > 9e18 { fail fault("round: слишком большое число") }
+                return .Int(x.round_ties_even().to_i64())
+            }
+            let n = to_i32_checked(args[1], "round")?
+            if int_of(args[0]) is .Some(i) { if n >= 0 { return .Int(i) } }
+            let x = need_num(args[0], "round")?
+            if n < 0 || n > 15 || x.abs() > 1e15 { return .Num(x) }
+            let s = ""
+            std.text.push_f64_ties_even(mut s, x, n.to_u8())
+            .Num(std.num.parse_f64(s) ?? x)
+        },
+        .ToInt => {
+            match args[0] {
+                .Text(i) => {
+                    let s = vm.str_at(i).trim()
+                    .Int(std.num.parse_i64(s) catch { _ => fail fault("int: в строке «$s» не целое число") })
+                },
+                _ => {
+                    if int_of(args[0]) is .Some(i) { return .Int(i) }
+                    let x = need_num(args[0], "int")?
+                    if x.abs() > 9e18 { fail fault("int: слишком большое число") }
+                    .Int(x.trunc().to_i64())
+                },
+            }
+        },
+        .ToFloat => {
+            if args[0] is .Text(i) {
+                let s = vm.str_at(i).trim()
+                return .Num(std.num.parse_f64(s) catch { _ => fail fault("float: в строке «$s» не число") })
+            }
+            .Num(need_num(args[0], "float")?)
+        },
+        .ToStr => { let s = vm.show(args[0]); vm.text(move s) },
+        .ToBool => .Bool(vm.truth(args[0])),
+        .Range => {
+            let a = to_i32_checked(args[0], "range")?
+            if args.len() == 1 { return .Range { from: 0, to: a, step: 1 } }
+            let b = to_i32_checked(args[1], "range")?
+            let s = if args.len() == 3 { to_i32_checked(args[2], "range")? } else { 1 }
+            if s == 0 { fail fault("range: шаг не может быть нулём") }
+            .Range { from: a, to: b, step: s }
+        },
+        .Sorted => {
+            let items = vm.sorted(vm.items_of(args[0], "отсортировать")?)?
+            if args.len() > 1 && vm.truth(args[1]) { items.reverse() }
+            vm.list(move items)
+        },
+        .Reversed => { let items = vm.items_of(args[0], "перевернуть")?; items.reverse(); vm.list(move items) },
+        .ToList => { let items = if args.is_empty() { [] } else { vm.items_of(args[0], "превратить в список")? }; vm.list(move items) },
+        .Enumerate => {
+            let items = vm.items_of(args[0], "пронумеровать")?
+            let out: Vec<Value> = []
+            for i in 0..items.len() { out.push(vm.tuple([.Int(i.to_i64()), items[i]])) }
+            vm.list(move out)
+        },
+        .Zip => {
+            let a = vm.items_of(args[0], "соединить")?
+            let b = vm.items_of(args[1], "соединить")?
+            let out: Vec<Value> = []
+            for i in 0..std.num.min(a.len(), b.len()) { out.push(vm.tuple([a[i], b[i]])) }
+            vm.list(move out)
+        },
+        .Any | .All => {
+            let items = vm.items_of(args[0], "проверить")?
+            for v in items { if vm.truth(v) == (id is .Any) { return .Bool(id is .Any) } }
+            .Bool(id is .All)
+        },
+        .Input => fail fault("У робота нет клавиатуры"),
+        .RandInt => {
+            let a = to_i32_checked(args[0], "randint")?.to_i64()
+            let b = to_i32_checked(args[1], "randint")?.to_i64()
+            if b < a { fail fault("randint: первое число должно быть не больше второго") }
+            .Int(a + vm.rng.below((b - a + 1).to_u64()).to_i64())
+        },
+        .Random => .Num(vm.rng.unit()),
+        .Choice => {
+            let items = vm.items_of(args[0], "выбрать из него")?
+            if items.is_empty() { fail fault("choice: список пустой") }
+            items[vm.rng.below(items.len())]
+        },
+        .Uniform => {
+            let a = need_num(args[0], "uniform")?
+            let b = need_num(args[1], "uniform")?
+            .Num(a + (b - a) * vm.rng.unit())
+        },
+        .Sqrt => {
+            let x = need_num(args[0], "sqrt")?
+            if x < 0.0 { fail fault("sqrt: корня из отрицательного числа нет") }
+            .Num(x.sqrt())
+        },
+        .Sin => .Num(std.f64.sin(need_num(args[0], "sin")?)),
+        .Cos => .Num(std.f64.cos(need_num(args[0], "cos")?)),
+        .Atan2 => .Num(std.f64.atan2(need_num(args[0], "atan2")?, need_num(args[1], "atan2")?)),
+        .Degrees => .Num(need_num(args[0], "degrees")? * 180.0 / std.f64.PI),
+        .Radians => .Num(need_num(args[0], "radians")? * std.f64.PI / 180.0),
+        .Floor | .Ceil => {
+            let x = need_num(args[0], "округление")?
+            if x.abs() > 9e18 { fail fault("Слишком большое число") }
+            .Int(if id is .Floor { x.floor().to_i64() } else { x.ceil().to_i64() })
+        },
+    }
+}
+
+/// Переменные, которые стоит показать в отладчике: имя и значение.
+pub fn Vm.watch(vm: Vm) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in 0..vm.globals.len() {
+        let v = vm.globals[i]
+        if v is .Unset | .Func(_) || vm.prog.globals[i].starts_with(".") { continue }
+        out.push((vm.prog.globals[i].clone(), shorten(vm.repr(v, 0))))
+    }
+    if vm.frames.len() > 0 {
+        let f = vm.frames[vm.frames.len() - 1].func.to_u64()
+        let base = vm.base()
+        for i in 0..vm.prog.funcs[f].names.len() {
+            if base + i >= vm.stack.len() { break }
+            let v = vm.stack[base + i]
+            if v is .Unset | .Func(_) || vm.prog.funcs[f].names[i].starts_with(".") { continue }
+            out.push(("${vm.prog.funcs[f].name}.${vm.prog.funcs[f].names[i]}", shorten(vm.repr(v, 0))))
+        }
+    }
+    move out
+}
+
+fn shorten(s: str) -> str {
+    if s.len() <= 80 { return s.clone() }
+    let cut = s.floor_char_boundary(76)
+    "${s[0..cut].clone()}…"
+}
+
+/// Выполняет программу без робота и отдаёт всё, что она напечатала.
+pub fn output_of(src: str) -> str {
+    let prog = compile(src) catch { Oops { line, msg, .. } => return "ОШИБКА $line: $msg" }
+    let vm = Vm.new(prog, 1)
+    let turns: u64 = 0
+    while vm.life is .Running && turns < 20000 {
+        vm.run(1000)
+        vm.port.time += 0.01
+        turns += 1
+    }
+    let out = ""
+    for n in vm.notes { out.push(n.text); out.push("\n") }
+    if vm.error is .Some(e) { out.push("ОШИБКА ${e.line}: ${e.msg}\n") }
+    out
+}
+
+test "вычисления" {
+    assert output_of("print(7 // 2, -7 // 2, 7 % 3, -7 % 3, 2 ** 10, 7 / 2)") == "3 -4 1 2 1024 3.5\n"
+    assert output_of("a, b = 1, 2\na, b = b, a\nprint(a, b)") == "2 1\n"
+    assert output_of("print(1 < 2 < 3, 1 < 5 < 3, 0.1 + 0.2)") == "True False 0.30000000000000004\n"
+    assert output_of("x = 5\nprint('много' if x > 3 else 'мало')") == "много\n"
+}
+
+test "циклы и функции" {
+    assert output_of("s = 0\nfor i in range(1, 11):\n    if i == 5:\n        continue\n    if i == 9:\n        break\n    s += i\nprint(s)") == "31\n"
+    assert output_of("def f(n):\n    if n < 2:\n        return 1\n    return n * f(n - 1)\nprint(f(10))") == "3628800\n"
+    assert output_of("k = 0\ndef inc(d=2):\n    global k\n    k += d\ninc()\ninc(5)\nprint(k)") == "7\n"
+}
+
+test "списки, строки, словари" {
+    assert output_of("x = [3, 1, 2]\nx.append(0)\nx.sort()\nprint(x, x[-1], x[1:3], len(x))") == "[0, 1, 2, 3] 3 [1, 2] 4\n"
+    assert output_of("print([i * i for i in range(6) if i % 2 == 0])") == "[0, 4, 16]\n"
+    assert output_of("d = {'а': 1}\nd['б'] = 2\nfor k, v in d.items():\n    print(k, v)") == "а 1\nб 2\n"
+    assert output_of("x = 3.14159\nprint(f'{x:.2f} и {5:>3}|')") == "3.14 и   5|\n"
+}
+
+test "ошибки при выполнении" {
+    assert output_of("x = [1, 2]\nprint(x[2])").contains("номера от 0 до 1")
+    assert output_of("print('a' + 1)").contains("str(")
+    assert output_of("print(1 / 0)").contains("ноль")
+    assert output_of("k = 0\ndef f():\n    k += 1\nf()").contains("global k")
+    assert output_of("x = []\nwhile True:\n    x.append(x)\n").contains("Слишком длинный")
+}

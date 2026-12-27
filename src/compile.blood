@@ -1,0 +1,1389 @@
+/// Перевод программы ученика в команды виртуальной машины за один проход по словам.
+namespace dohyo.py
+
+@derive(Copy, Eq, Show)
+pub enum Op {
+    Const, Pop, Dup, Dup2, RotDup, SwapPop, PopLoop
+    LoadGlobal, StoreGlobal, LoadLocal, StoreLocal, LoadUnset
+    Add, Sub, Mul, Div, FloorDiv, Mod, Pow, Neg, Pos, Not, Inv, BitAnd, BitOr, BitXor, Shl, Shr
+    Lt, Le, Gt, Ge, Eq, Ne, In, NotIn, Is, IsNot
+    Jump, JumpFalse, JumpFalseKeep, JumpTrueKeep
+    MakeFunc, Call, CallNative, CallMethod, Return
+    MakeList, MakeTuple, MakeDict, Index, SetIndex, StoreAt, Slice, Unpack, Iter, ForIter, ListAppend
+    Format, Join, Halt
+}
+
+/// Одна команда: действие, два числа и строка программы, из которой она получилась.
+@derive(Copy)
+pub struct Ins { op: Op, a: i32 = 0, b: i32 = 0, line: u32 = 0 }
+
+pub enum Lit { Nil, Bool(bool), Int(i64), Num(f64), Text(str) }
+
+pub struct FuncInfo { name: str, entry: u32 = 0, params: Vec<str> = [], optional: u32 = 0, locals: u32 = 0, line: u32 = 0, names: Vec<str> = [] }
+
+/// Готовая программа.
+pub struct Program {
+    code: Vec<Ins> = []
+    lits: Vec<Lit> = []
+    funcs: Vec<FuncInfo> = []
+    globals: Vec<str> = []
+    lines: u32 = 0
+}
+
+struct Loop { start: u32, is_for: bool, breaks: Vec<u64> = [] }
+
+/// Локальные имена функции, которую сейчас разбираем.
+struct Scope { names: Vec<str> = [], globals: Vec<str> = [] }
+
+struct Alias { name: str, slot: u32 }
+
+struct Compiler {
+    toks: Vec<Token>
+    at: u64 = 0
+    prog: Program = Program {}
+    scope: Scope = Scope {}
+    in_func: bool = false
+    loops: Vec<Loop> = []
+    aliases: Vec<Alias> = []
+    imports: Vec<str> = []
+    bare: Vec<(str, u64)> = []
+    depth: u32 = 0
+    hidden: u32 = 0
+}
+
+/// Больше этого программа ученика не бывает; защита от случайной вставки романа.
+pub const MAX_SOURCE: u64 = 40000
+const MAX_DEPTH: u32 = 60
+
+/// Разбирает и компилирует программу.
+pub fn compile(src: str) -> Program fails { Oops } {
+    if src.len() > MAX_SOURCE { fail Oops { line: 1, msg: "Слишком длинная программа" } }
+    let c = Compiler { toks: lex(src)? }
+    c.collect_names()?
+    while !(c.kind() is .Eof) { c.statement()? }
+    c.emit(.Halt, 0, 0)
+    c.prog.lines = c.line()
+    std.mem.take(mut c.prog)
+}
+
+impl std.Default for Program {
+    fn default() -> Program { Program {} }
+}
+
+fn Compiler.kind(c: Compiler) -> T { c.toks[c.at].kind }
+fn Compiler.line(c: Compiler) -> u32 { c.toks[c.at].line }
+
+fn Compiler.kind_at(c: Compiler, i: u64) -> T { if i < c.toks.len() { c.toks[i].kind } else { .Eof } }
+
+fn Compiler.step(mut c: Compiler) { if c.at + 1 < c.toks.len() { c.at += 1 } }
+
+fn Compiler.eat(mut c: Compiler, k: T) -> bool {
+    if c.kind() == k { c.step(); true } else { false }
+}
+
+fn Compiler.oops(c: Compiler, msg: str) -> Oops {
+    let t = c.toks[c.at].clone()
+    if t.kind is .Newline | .Eof | .Dedent | .Indent && c.at > 0 {
+        let p = c.toks[c.at - 1].clone()
+        return Oops { line: p.line, col: p.end, msg: msg.clone() }
+    }
+    Oops { line: t.line, col: t.col, msg: msg.clone() }
+}
+
+fn Compiler.oops_at(c: Compiler, i: u64, msg: str) -> Oops {
+    Oops { line: c.toks[i].line, col: c.toks[i].col, msg: msg.clone() }
+}
+
+fn Compiler.emit(mut c: Compiler, op: Op, a: i32, b: i32) {
+    let at = if c.at > 0 && c.toks[c.at].kind is .Newline | .Eof | .Dedent { c.at - 1 } else { c.at }
+    let line = c.toks[at].line
+    c.prog.code.push(Ins { op, a, b, line })
+}
+
+fn Compiler.here(c: Compiler) -> i32 { c.prog.code.len().to_i32() }
+
+/// Команда перехода, адрес которой узнаем позже.
+fn Compiler.jump(mut c: Compiler, op: Op) -> u64 {
+    c.emit(op, 0, 0)
+    c.prog.code.len() - 1
+}
+
+fn Compiler.land(mut c: Compiler, from: u64) {
+    let target = c.here()
+    c.prog.code[from].a = target
+}
+
+fn Compiler.lit(mut c: Compiler, move v: Lit) {
+    c.prog.lits.push(move v)
+    let i = c.prog.lits.len() - 1
+    c.emit(.Const, i.to_i32(), 0)
+}
+
+fn position(names: Vec<str>, name: str) -> Option<u32> {
+    for i in 0..names.len() {
+        if names[i] == name { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Имена, которым программа что-то присваивает: сначала все глобальные и функции.
+fn Compiler.collect_names(mut c: Compiler) fails { Oops } {
+    let i: u64 = 0
+    while i < c.toks.len() {
+        if c.toks[i].kind is .Def {
+            if c.kind_at(i + 1) is .Name {
+                let name = c.toks[i + 1].text.clone()
+                c.forbid_robot_name(i + 1)?
+                if position(c.prog.globals, name) is .None { c.prog.globals.push(name.clone()) }
+                let info = FuncInfo { name: move name, line: c.toks[i].line }
+                let j = i + 2
+                if c.kind_at(j) is .LPar {
+                    j += 1
+                    while c.kind_at(j) is .Name {
+                        info.params.push(c.toks[j].text.clone())
+                        j += 1
+                        if c.kind_at(j) is .Assign {
+                            info.optional += 1
+                            j = c.skip_expr(j + 1)
+                        }
+                        if c.kind_at(j) is .Comma { j += 1 } else { break }
+                    }
+                }
+                c.prog.funcs.push(move info)
+            }
+            i = c.block_end(i)
+            continue
+        }
+        i += 1
+    }
+    let names = c.assigned(0, c.toks.len(), true)?
+    for n in names {
+        if position(c.prog.globals, n) is .None { c.prog.globals.push(n.clone()) }
+    }
+}
+
+/// Конец выражения на нулевой глубине: запятая, закрывающая скобка, двоеточие или конец строки.
+fn Compiler.skip_expr(c: Compiler, from: u64) -> u64 {
+    let depth: i64 = 0
+    let i = from
+    while i < c.toks.len() {
+        let k = c.toks[i].kind
+        if k is .LPar | .LSq | .LCur { depth += 1 }
+        if k is .RPar | .RSq | .RCur {
+            if depth == 0 { return i }
+            depth -= 1
+        }
+        if depth == 0 && k is .Comma | .Colon | .Newline | .Eof | .Assign | .Semi { return i }
+        i += 1
+    }
+    c.toks.len() - 1
+}
+
+/// Место сразу после блока, который начинается строкой `from`.
+fn Compiler.block_end(c: Compiler, from: u64) -> u64 {
+    let i = from
+    while i < c.toks.len() && !(c.toks[i].kind is .Newline | .Eof) { i += 1 }
+    if !(c.kind_at(i + 1) is .Indent) { return i + 1 }
+    i += 2
+    let depth: u64 = 1
+    while i < c.toks.len() && depth > 0 {
+        if c.toks[i].kind is .Indent { depth += 1 }
+        if c.toks[i].kind is .Dedent { depth -= 1 }
+        i += 1
+    }
+    i
+}
+
+/// Все имена, которым присваивают в словах `from..to`. `skip_defs` — не заглядывать внутрь функций.
+fn Compiler.assigned(c: Compiler, from: u64, to: u64, skip_defs: bool) -> Vec<str> fails { Oops } {
+    let out: Vec<str> = []
+    let i = from
+    let fresh = true
+    let depth: i64 = 0
+    while i < to {
+        let k = c.toks[i].kind
+        if k is .Def && skip_defs { i = c.block_end(i); fresh = true; continue }
+        if k is .For && depth == 0 {
+            let j = i + 1
+            while c.kind_at(j) is .Name | .Comma | .LPar | .RPar {
+                if c.toks[j].kind is .Name {
+                    c.forbid_robot_name(j)?
+                    if !out.contains(c.toks[j].text) { out.push(c.toks[j].text.clone()) }
+                }
+                j += 1
+            }
+            i = j
+            continue
+        }
+        if fresh && k is .Name {
+            let j = i
+            while true {
+                let names: Vec<u64> = []
+                let e = j
+                while c.kind_at(e) is .Name {
+                    names.push(e)
+                    e += 1
+                    if c.kind_at(e) is .Comma { e += 1 } else { break }
+                }
+                let ends = c.kind_at(e) is .Assign | .PlusEq | .MinusEq | .StarEq | .SlashEq | .SlashSlashEq | .PercentEq | .PowEq
+                if names.is_empty() || !ends { break }
+                for n in names {
+                    c.forbid_robot_name(n)?
+                    if !out.contains(c.toks[n].text) { out.push(c.toks[n].text.clone()) }
+                }
+                if !(c.kind_at(e) is .Assign) { break }
+                j = e + 1
+            }
+        }
+        if k is .LPar | .LSq | .LCur { depth += 1 }
+        if k is .RPar | .RSq | .RCur { depth -= 1 }
+        fresh = depth == 0 && k is .Newline | .Indent | .Dedent | .Semi | .Colon
+        i += 1
+    }
+    move out
+}
+
+/// Командой робота нельзя назвать переменную: следующий вызов сломается непонятно почему.
+fn Compiler.forbid_robot_name(c: Compiler, i: u64) fails { Oops } {
+    let name = c.toks[i].text.clone()
+    if native_index("robot", name) is .Some(_) {
+        fail c.oops_at(i, "«$name» — это команда робота. Назови переменную по-другому, например my_$name")
+    }
+}
+
+// ---- предложения ----
+
+fn Compiler.statement(mut c: Compiler) fails { Oops } {
+    match c.kind() {
+        .Newline => { c.step() },
+        .Indent => fail c.oops("Лишний отступ в начале строки"),
+        .If => c.if_statement()?,
+        .While => c.while_statement()?,
+        .For => c.for_statement()?,
+        .Def => c.def_statement()?,
+        .Elif | .Else => fail c.oops("Перед этой строкой нет if с таким же отступом"),
+        _ => c.simple_line()?,
+    }
+}
+
+fn Compiler.simple_line(mut c: Compiler) fails { Oops } {
+    while true {
+        c.simple()?
+        if c.eat(.Semi) {
+            if c.kind() is .Newline { break }
+            continue
+        }
+        break
+    }
+    if c.kind() is .Eof | .Dedent { return }
+    if !c.eat(.Newline) { fail c.leftover() }
+}
+
+/// Строка закончилась не там: подбираем самую вероятную причину.
+fn Compiler.leftover(c: Compiler) -> Oops {
+    let k = c.kind()
+    if k is .Colon { return c.oops("Двоеточие здесь лишнее: оно нужно после if, elif, else, while, for и def") }
+    if k is .RPar | .RSq | .RCur { return c.oops("Лишняя закрывающая скобка") }
+    let t = c.toks[c.at].text.clone()
+    if k is .Name | .Int | .Num | .Str {
+        if c.at > 0 && c.toks[c.at - 1].kind is .Name {
+            let p = c.toks[c.at - 1].text.clone()
+            if k is .Str || p == "print" { return c.oops("После «$p» нужны скобки: $p(...)") }
+        }
+        return c.oops("Перед «$t» чего-то не хватает: знака, запятой или скобки")
+    }
+    c.oops("Не понимаю конец этой строки")
+}
+
+fn Compiler.simple(mut c: Compiler) fails { Oops } {
+    match c.kind() {
+        .Pass => { c.step() },
+        .Break => {
+            if c.loops.is_empty() { fail c.oops("break работает только внутри цикла") }
+            let top = c.loops.len() - 1
+            if c.loops[top].is_for { c.emit(.PopLoop, 0, 0) }
+            let j = c.jump(.Jump)
+            c.loops[top].breaks.push(j)
+            c.step()
+        },
+        .Continue => {
+            if c.loops.is_empty() { fail c.oops("continue работает только внутри цикла") }
+            let start = c.loops[c.loops.len() - 1].start
+            c.emit(.Jump, start.to_i32(), 0)
+            c.step()
+        },
+        .Return => {
+            if !c.in_func { fail c.oops("return работает только внутри функции (def)") }
+            c.step()
+            if c.kind() is .Newline | .Semi | .Eof | .Dedent { c.lit(.Nil) } else { c.tuple_expr()? }
+            c.emit(.Return, 0, 0)
+        },
+        .Global => {
+            c.step()
+            while c.kind() is .Name {
+                let name = c.toks[c.at].text.clone()
+                if position(c.prog.globals, name) is .None { c.prog.globals.push(name.clone()) }
+                c.step()
+                if !c.eat(.Comma) { break }
+            }
+        },
+        .Import => c.import_statement()?,
+        .From => c.from_statement()?,
+        _ => c.expr_or_assign()?,
+    }
+}
+
+fn Compiler.import_statement(mut c: Compiler) fails { Oops } {
+    c.step()
+    while true {
+        let name = c.toks[c.at].text.clone()
+        if !(c.kind() is .Name) { fail c.oops("После import нужно имя модуля, например random") }
+        if !is_module(name) { fail c.oops("Модуля «$name» у робота нет. Есть random, math, time и robot") }
+        c.imports.push(move name)
+        c.step()
+        if c.kind() is .As { fail c.oops("«import ... as» здесь не поддерживается") }
+        if !c.eat(.Comma) { break }
+    }
+}
+
+fn Compiler.from_statement(mut c: Compiler) fails { Oops } {
+    c.step()
+    let home = c.toks[c.at].text.clone()
+    if !is_module(home) { fail c.oops("Модуля «$home» у робота нет. Есть random, math, time и robot") }
+    c.step()
+    if !c.eat(.Import) { fail c.oops("Пиши так: from $home import имя") }
+    if c.eat(.Star) {
+        for i in 0..NATIVES.len() {
+            if NATIVES[i].home == home { c.bare.push((NATIVES[i].name.clone(), i)) }
+        }
+        return
+    }
+    while true {
+        let name = c.toks[c.at].text.clone()
+        let .Some(i) = native_index(home, name) else { fail c.oops("В модуле $home нет «$name»") }
+        c.bare.push((move name, i))
+        c.step()
+        if !c.eat(.Comma) { break }
+    }
+}
+
+/// Двоеточие после заголовка и сам блок.
+fn Compiler.block(mut c: Compiler, what: str) fails { Oops } {
+    if c.kind() is .Assign { fail c.oops("Чтобы сравнить, нужны два знака: ==. Один знак = записывает значение") }
+    if !c.eat(.Colon) { fail c.oops("В конце строки с $what нужно двоеточие «:»") }
+    if !c.eat(.Newline) {
+        c.simple_line()?
+        return
+    }
+    if !c.eat(.Indent) {
+        let line = c.toks[c.at].line
+        fail Oops { line, col: 1, msg: "После строки с $what и двоеточием нужен отступ: сдвинь эту строку на 4 пробела" }
+    }
+    while !(c.kind() is .Dedent | .Eof) { c.statement()? }
+    let _ = c.eat(.Dedent)
+}
+
+fn Compiler.if_statement(mut c: Compiler) fails { Oops } {
+    c.step()
+    c.expr()?
+    let skip = c.jump(.JumpFalse)
+    c.block("if")?
+    let ends: Vec<u64> = []
+    while c.kind() is .Elif {
+        ends.push(c.jump(.Jump))
+        c.land(skip)
+        c.step()
+        c.expr()?
+        skip = c.jump(.JumpFalse)
+        c.block("elif")?
+    }
+    if c.kind() is .Else {
+        ends.push(c.jump(.Jump))
+        c.land(skip)
+        c.step()
+        if c.kind() is .If { fail c.oops("В Python вместо «else if» пишут elif") }
+        if !(c.kind() is .Colon | .Newline) { fail c.oops("У else не бывает условия. Если нужно условие — это elif") }
+        c.block("else")?
+    } else {
+        c.land(skip)
+    }
+    for e in ends { c.land(e) }
+}
+
+fn Compiler.while_statement(mut c: Compiler) fails { Oops } {
+    c.step()
+    let start = c.here()
+    c.expr()?
+    let out = c.jump(.JumpFalse)
+    c.loops.push(Loop { start: start.to_u32(), is_for: false })
+    c.block("while")?
+    c.emit(.Jump, start, 0)
+    c.land(out)
+    c.close_loop()?
+}
+
+/// Необязательный else цикла и все break.
+fn Compiler.close_loop(mut c: Compiler) fails { Oops } {
+    let l = c.loops.pop() ?? Loop { start: 0, is_for: false }
+    if c.kind() is .Else {
+        c.step()
+        c.block("else")?
+    }
+    for b in l.breaks { c.land(b) }
+}
+
+fn Compiler.for_statement(mut c: Compiler) fails { Oops } {
+    c.step()
+    let targets = c.at
+    let paren = c.kind() is .LPar
+    while c.kind() is .Name | .Comma | .LPar | .RPar { c.step() }
+    if c.at == targets { fail c.oops("После for нужно имя переменной: for i in range(5):") }
+    let stop = c.at
+    if !c.eat(.In) { fail c.oops("В цикле for нужно слово in: for i in range(5):") }
+    c.tuple_expr()?
+    c.emit(.Iter, 0, 0)
+    let start = c.here()
+    let out = c.jump(.ForIter)
+    c.loops.push(Loop { start: start.to_u32(), is_for: true })
+    let back = c.at
+    c.at = if paren { targets + 1 } else { targets }
+    c.store_targets(if paren { stop - 1 } else { stop })?
+    c.at = back
+    c.block("for")?
+    c.emit(.Jump, start, 0)
+    c.land(out)
+    c.close_loop()?
+}
+
+fn Compiler.def_statement(mut c: Compiler) fails { Oops } {
+    if c.in_func || !c.loops.is_empty() { fail c.oops("Функцию создают на верхнем уровне, а не внутри цикла или другой функции") }
+    let head = c.at
+    c.step()
+    if !(c.kind() is .Name) { fail c.oops("После def нужно имя функции") }
+    let name = c.toks[c.at].text.clone()
+    let line = c.toks[head].line
+    let index: u64 = 0
+    for i in 0..c.prog.funcs.len() {
+        if c.prog.funcs[i].name == name && c.prog.funcs[i].line == line { index = i }
+    }
+    c.step()
+    if !c.eat(.LPar) { fail c.oops("После имени функции нужны скобки: def $name():") }
+    let scope = Scope {}
+    let defaults: i32 = 0
+    while c.kind() is .Name {
+        c.forbid_robot_name(c.at)?
+        let p = c.toks[c.at].text.clone()
+        if scope.names.contains(p) { fail c.oops("Параметр «$p» повторяется") }
+        scope.names.push(move p)
+        c.step()
+        if c.eat(.Assign) {
+            c.expr()?
+            defaults += 1
+        } else if defaults > 0 {
+            fail c.oops("Параметры со значением по умолчанию должны идти последними")
+        }
+        if !c.eat(.Comma) { break }
+    }
+    if !c.eat(.RPar) { fail c.oops("Не закрыта скобка с параметрами функции") }
+    c.emit(.MakeFunc, index.to_i32(), defaults)
+    let slot = position(c.prog.globals, name) ?? 0
+    c.emit(.StoreGlobal, slot.to_i32(), 0)
+    let over = c.jump(.Jump)
+    let end = c.block_end(head)
+    // слова global внутри тела
+    let i = c.at
+    while i < end {
+        if c.toks[i].kind is .Global {
+            i += 1
+            while c.kind_at(i) is .Name | .Comma {
+                if c.toks[i].kind is .Name { scope.globals.push(c.toks[i].text.clone()) }
+                i += 1
+            }
+            continue
+        }
+        i += 1
+    }
+    let body = c.assigned(c.at, end, false)?
+    for n in body {
+        if !scope.names.contains(n) && !scope.globals.contains(n) { scope.names.push(n.clone()) }
+    }
+    c.prog.funcs[index].entry = c.here().to_u32()
+    c.scope = move scope
+    c.in_func = true
+    c.hidden = 0
+    c.block("def")?
+    c.lit(.Nil)
+    c.emit(.Return, 0, 0)
+    c.prog.funcs[index].locals = c.scope.names.len().to_u32()
+    c.prog.funcs[index].names = c.scope.names.clone()
+    c.scope = Scope {}
+    c.in_func = false
+    c.land(over)
+}
+
+/// Ищет знак присваивания на нулевой глубине до конца предложения.
+fn Compiler.find_assign(c: Compiler, from: u64) -> Option<u64> {
+    let depth: i64 = 0
+    let i = from
+    while i < c.toks.len() {
+        let k = c.toks[i].kind
+        if k is .LPar | .LSq | .LCur { depth += 1 }
+        if k is .RPar | .RSq | .RCur { depth -= 1 }
+        if k is .Newline | .Semi | .Eof { return .None }
+        if depth == 0 && k is .Assign | .PlusEq | .MinusEq | .StarEq | .SlashEq | .SlashSlashEq | .PercentEq | .PowEq { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn aug_op(k: T) -> Option<Op> {
+    .Some(match k {
+        .PlusEq => .Add, .MinusEq => .Sub, .StarEq => .Mul, .SlashEq => .Div,
+        .SlashSlashEq => .FloorDiv, .PercentEq => .Mod, .PowEq => .Pow,
+        _ => return .None,
+    })
+}
+
+fn Compiler.expr_or_assign(mut c: Compiler) fails { Oops } {
+    let begin = c.at
+    let .Some(first) = c.find_assign(begin) else {
+        c.hint_keyword()?
+        let before = c.prog.code.len()
+        c.tuple_expr()?
+        if c.prog.code.len() > before && c.prog.code[c.prog.code.len() - 1].op is .Eq {
+            fail c.oops_at(begin, "Это сравнение, оно ничего не меняет. Чтобы записать значение, нужен один знак =")
+        }
+        c.emit(.Pop, 0, 0)
+        return
+    }
+    if aug_op(c.toks[first].kind) is .Some(op) {
+        c.augmented(first, op)?
+        return
+    }
+    let ends: Vec<u64> = [first]
+    while c.find_assign(ends[ends.len() - 1] + 1) is .Some(next) {
+        if !(c.toks[next].kind is .Assign) { fail c.oops_at(next, "Два разных присваивания в одной строке") }
+        ends.push(next)
+    }
+    c.at = ends[ends.len() - 1] + 1
+    c.tuple_expr()?
+    let back = c.at
+    let from = begin
+    for i in 0..ends.len() {
+        if i + 1 < ends.len() { c.emit(.Dup, 0, 0) }
+        c.at = from
+        c.store_targets(ends[i])?
+        from = ends[i] + 1
+    }
+    c.at = back
+}
+
+/// Опечатка в первом слове строки: Whlie, esle, While.
+fn Compiler.hint_keyword(c: Compiler) fails { Oops } {
+    if !(c.kind() is .Name) || c.kind_at(c.at + 1) is .LPar | .Dot | .LSq { return }
+    let word = c.toks[c.at].text.clone()
+    if c.known(word) { return }
+    let lower = word.lower()
+    for k in KEYWORDS {
+        if k.0 == lower { fail c.oops("Python различает большие и маленькие буквы: пиши «${k.0}»") }
+    }
+    if word.len() < 3 { return }
+    for k in KEYWORDS {
+        if k.0.len() >= 3 && std.text.damerau_levenshtein(lower, k.0, 1) is .Some(_) {
+            fail c.oops("Не знаю слова «$word». Может быть, «${k.0}»?")
+        }
+    }
+}
+
+/// Записывает значение с вершины стека в цели до слова `stop`: имя, элемент или несколько через запятую.
+fn Compiler.store_targets(mut c: Compiler, stop: u64) fails { Oops } {
+    let count: i32 = 1
+    let depth: i64 = 0
+    for i in c.at..stop {
+        let k = c.toks[i].kind
+        if k is .LPar | .LSq | .LCur { depth += 1 }
+        if k is .RPar | .RSq | .RCur { depth -= 1 }
+        if k is .Comma && depth == 0 && i + 1 < stop { count += 1 }
+    }
+    if count > 1 { c.emit(.Unpack, count, 0) }
+    for _ in 0..count {
+        c.store_one(stop)?
+        if c.at < stop && !c.eat(.Comma) { fail c.oops("Слева от = должно быть имя переменной") }
+    }
+}
+
+fn Compiler.closing(c: Compiler, from: u64) -> u64 {
+    let depth: i64 = 0
+    let i = from
+    while i < c.toks.len() {
+        let k = c.toks[i].kind
+        if k is .LPar | .LSq | .LCur { depth += 1 }
+        if k is .RPar | .RSq | .RCur {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    c.toks.len() - 1
+}
+
+fn Compiler.store_one(mut c: Compiler, stop: u64) fails { Oops } {
+    if !(c.kind() is .Name) {
+        if c.kind() is .Int | .Num | .Str { fail c.oops("Слева от = должно стоять имя, а здесь значение. Поменяй местами") }
+        fail c.oops("Слева от = должно быть имя переменной")
+    }
+    let name = c.toks[c.at].text.clone()
+    let next = c.kind_at(c.at + 1)
+    if c.at + 1 >= stop || next is .Comma {
+        c.store_name(name)?
+        c.step()
+        return
+    }
+    if next is .Name { fail c.oops("Имя переменной пишут одним словом: вместо пробела поставь _") }
+    if next is .LPar { fail c.oops("Нельзя записать значение в вызов функции. Для сравнения нужны два знака: ==") }
+    if !(next is .LSq) { fail c.oops("Слева от = должно быть имя переменной или элемент списка") }
+    c.load_name()?
+    c.index_chain(stop)?
+    c.emit(.StoreAt, 0, 0)
+}
+
+/// После имени: все [..], кроме последнего, читаем; последний оставляем на стеке для записи.
+fn Compiler.index_chain(mut c: Compiler, stop: u64) fails { Oops } {
+    while true {
+        if !(c.kind() is .LSq) { fail c.oops("Слева от = должно быть имя переменной или элемент списка") }
+        let close = c.closing(c.at)
+        let last = close + 1 >= stop || c.kind_at(close + 1) is .Comma
+        c.step()
+        c.expr()?
+        if !c.eat(.RSq) { fail c.oops("Не закрыта квадратная скобка") }
+        if last { return }
+        c.emit(.Index, 0, 0)
+    }
+}
+
+fn Compiler.augmented(mut c: Compiler, sign: u64, op: Op) fails { Oops } {
+    if !(c.kind() is .Name) { fail c.oops("Слева должно быть имя переменной") }
+    let name = c.toks[c.at].text.clone()
+    if c.at + 1 == sign {
+        c.load_name()?
+        c.step()
+        c.tuple_expr()?
+        c.emit(op, 0, 0)
+        c.store_name(name)?
+        return
+    }
+    c.load_name()?
+    c.index_chain(sign)?
+    c.emit(.Dup2, 0, 0)
+    c.emit(.Index, 0, 0)
+    c.step()
+    c.tuple_expr()?
+    c.emit(op, 0, 0)
+    c.emit(.SetIndex, 0, 0)
+}
+
+// ---- имена ----
+
+fn Compiler.known(c: Compiler, name: str) -> bool {
+    if position(c.prog.globals, name) is .Some(_) { return true }
+    if c.scope.names.contains(name) || bare_native(name) is .Some(_) { return true }
+    for a in c.aliases { if a.name == name { return true } }
+    for b in c.bare { if b.0 == name { return true } }
+    is_module(name)
+}
+
+fn Compiler.store_name(mut c: Compiler, name: str) fails { Oops } {
+    for k in 0..c.aliases.len() {
+        let i = c.aliases.len() - 1 - k
+        if c.aliases[i].name == name {
+            let slot = c.aliases[i].slot
+            c.emit(if c.in_func { .StoreLocal } else { .StoreGlobal }, slot.to_i32(), 0)
+            return
+        }
+    }
+    if c.in_func && !c.scope.globals.contains(name) {
+        if position(c.scope.names, name) is .Some(slot) {
+            c.emit(.StoreLocal, slot.to_i32(), 0)
+            return
+        }
+    }
+    if position(c.prog.globals, name) is .Some(slot) {
+        c.emit(.StoreGlobal, slot.to_i32(), 0)
+        return
+    }
+    fail c.oops("Не получается записать в «$name»")
+}
+
+/// Кладёт на стек значение имени под курсором.
+fn Compiler.load_name(mut c: Compiler) fails { Oops } {
+    let name = c.toks[c.at].text.clone()
+    for k in 0..c.aliases.len() {
+        let i = c.aliases.len() - 1 - k
+        if c.aliases[i].name == name {
+            let slot = c.aliases[i].slot
+            c.emit(if c.in_func { .LoadLocal } else { .LoadGlobal }, slot.to_i32(), 0)
+            c.step()
+            return
+        }
+    }
+    if c.in_func && !c.scope.globals.contains(name) {
+        if position(c.scope.names, name) is .Some(slot) {
+            c.emit(.LoadLocal, slot.to_i32(), 0)
+            c.step()
+            return
+        }
+    }
+    if position(c.prog.globals, name) is .Some(slot) {
+        c.emit(.LoadGlobal, slot.to_i32(), 0)
+        c.step()
+        return
+    }
+    let native = c.native_here(name)
+    if native is .Some(i) {
+        c.step()
+        c.native_call(i)?
+        return
+    }
+    if is_module(name) {
+        c.module_member(name)?
+        return
+    }
+    fail c.unknown(name)
+}
+
+fn Compiler.native_here(c: Compiler, name: str) -> Option<u64> {
+    for b in c.bare { if b.0 == name { return .Some(b.1) } }
+    bare_native(name)
+}
+
+fn Compiler.module_member(mut c: Compiler, home: str) fails { Oops } {
+    if !c.imports.contains(home) {
+        let used = if c.kind_at(c.at + 1) is .Dot { "" } else { " Если это переменная, сначала дай ей значение" }
+        fail c.oops("В начале программы нужна строка «import $home».$used")
+    }
+    c.step()
+    if !c.eat(.Dot) { fail c.oops("После $home нужна точка и имя функции") }
+    let name = c.toks[c.at].text.clone()
+    if home == "math" && name == "pi" {
+        c.step()
+        c.lit(.Num(std.f64.PI))
+        return
+    }
+    let .Some(i) = native_index(home, name) else { fail c.oops("В модуле $home нет «$name»") }
+    c.step()
+    c.native_call(i)?
+}
+
+/// «Не знаю такого имени» — и самое похожее из известных.
+fn Compiler.unknown(c: Compiler, name: str) -> Oops {
+    let best = ""
+    let score: u64 = 3
+    let lower = name.lower()
+    let names: Vec<str> = []
+    for n in c.scope.names { names.push(n.clone()) }
+    for n in c.prog.globals { names.push(n.clone()) }
+    for n in NATIVES { if n.home == "robot" || n.home == "" { names.push(n.name.clone()) } }
+    for n in names {
+        let cap: u64 = if name.len() < 5 { 1 } else { 2 }
+        if std.text.damerau_levenshtein(lower, n.lower(), cap) is .Some(d) {
+            if d < score { score = d; best = n.clone() }
+        }
+    }
+    if name == "true" || name == "false" || name == "none" {
+        let first = name[0..1].clone()
+        let rest = name[1..].clone()
+        return c.oops("Пиши с большой буквы: ${first.upper()}$rest")
+    }
+    if best.is_empty() {
+        if c.kind_at(c.at + 1) is .LPar { return c.oops("Не знаю команды «$name»") }
+        return c.oops("Не знаю имени «$name». Если это переменная, сначала дай ей значение: $name = ...")
+    }
+    c.oops("Не знаю имени «$name». Может быть, $best?")
+}
+
+// ---- выражения ----
+
+/// Выражение или несколько через запятую: тогда получается кортеж.
+fn Compiler.tuple_expr(mut c: Compiler) fails { Oops } {
+    c.expr()?
+    if !(c.kind() is .Comma) { return }
+    let n: i32 = 1
+    while c.eat(.Comma) {
+        if c.kind() is .Newline | .Semi | .Eof | .Assign | .RPar | .Colon { break }
+        c.expr()?
+        n += 1
+    }
+    c.emit(.MakeTuple, n, 0)
+}
+
+/// Есть ли в этом выражении «a if условие else b».
+fn Compiler.has_ternary(c: Compiler) -> bool {
+    let depth: i64 = 0
+    let i = c.at
+    while i < c.toks.len() {
+        let k = c.toks[i].kind
+        if k is .LPar | .LSq | .LCur { depth += 1 }
+        if k is .RPar | .RSq | .RCur {
+            if depth == 0 { return false }
+            depth -= 1
+        }
+        if depth == 0 {
+            if k is .If { return true }
+            if k is .Comma | .Colon | .Newline | .Eof | .Assign | .Semi | .For | .Else { return false }
+        }
+        i += 1
+    }
+    false
+}
+
+fn Compiler.expr(mut c: Compiler) fails { Oops } {
+    c.depth += 1
+    if c.depth > MAX_DEPTH { fail c.oops("Слишком много вложенных скобок") }
+    if c.has_ternary() {
+        let to_cond = c.jump(.Jump)
+        let value = c.here()
+        c.or_expr()?
+        let to_end = c.jump(.Jump)
+        c.land(to_cond)
+        if !c.eat(.If) { fail c.oops("Не понимаю это выражение") }
+        c.or_expr()?
+        let to_else = c.jump(.JumpFalse)
+        c.emit(.Jump, value, 0)
+        c.land(to_else)
+        if !c.eat(.Else) { fail c.oops("В записи «a if условие else b» не хватает else") }
+        c.expr()?
+        c.land(to_end)
+    } else {
+        c.or_expr()?
+    }
+    c.depth -= 1
+}
+
+fn Compiler.or_expr(mut c: Compiler) fails { Oops } {
+    c.and_expr()?
+    while c.kind() is .Or {
+        let j = c.jump(.JumpTrueKeep)
+        c.step()
+        c.and_expr()?
+        c.land(j)
+    }
+}
+
+fn Compiler.and_expr(mut c: Compiler) fails { Oops } {
+    c.not_expr()?
+    while c.kind() is .And {
+        let j = c.jump(.JumpFalseKeep)
+        c.step()
+        c.not_expr()?
+        c.land(j)
+    }
+}
+
+fn Compiler.not_expr(mut c: Compiler) fails { Oops } {
+    let flips: u64 = 0
+    while c.eat(.Not) { flips += 1 }
+    c.comparison()?
+    for _ in 0..flips { c.emit(.Not, 0, 0) }
+}
+
+fn Compiler.compare_op(mut c: Compiler) -> Option<Op> {
+    let op: Op = match c.kind() {
+        .Lt => .Lt, .Le => .Le, .Gt => .Gt, .Ge => .Ge, .EqEq => .Eq, .Ne => .Ne, .In => .In,
+        .Is => {
+            c.step()
+            if c.kind() is .Not { c.step(); return .Some(.IsNot) }
+            return .Some(.Is)
+        },
+        .Not => {
+            if !(c.kind_at(c.at + 1) is .In) { return .None }
+            c.step()
+            .NotIn
+        },
+        _ => return .None,
+    }
+    c.step()
+    .Some(op)
+}
+
+fn Compiler.comparison(mut c: Compiler) fails { Oops } {
+    c.binary(0)?
+    let fails_at: Vec<u64> = []
+    let pending: Option<Op> = c.compare_op()
+    while pending is .Some(op) {
+        c.binary(0)?
+        let next = c.compare_op()
+        if next is .Some(_) {
+            c.emit(.RotDup, 0, 0)
+            c.emit(op, 0, 0)
+            fails_at.push(c.jump(.JumpFalseKeep))
+        } else {
+            c.emit(op, 0, 0)
+        }
+        pending = next
+    }
+    if fails_at.is_empty() { return }
+    let done = c.jump(.Jump)
+    for f in fails_at { c.land(f) }
+    c.emit(.SwapPop, 0, 0)
+    c.land(done)
+}
+
+/// Сила знака: чем больше, тем раньше он считается.
+fn power_of(k: T) -> Option<(u32, Op)> {
+    .Some(match k {
+        .Bar => (1, .BitOr), .Caret => (2, .BitXor), .Amp => (3, .BitAnd), .Shl => (4, .Shl), .Shr => (4, .Shr),
+        .Plus => (5, .Add), .Minus => (5, .Sub),
+        .Star => (6, .Mul), .Slash => (6, .Div), .SlashSlash => (6, .FloorDiv), .Percent => (6, .Mod),
+        _ => return .None,
+    })
+}
+
+fn Compiler.binary(mut c: Compiler, least: u32) fails { Oops } {
+    c.depth += 1
+    if c.depth > MAX_DEPTH { fail c.oops("Слишком сложное выражение") }
+    c.unary()?
+    while power_of(c.kind()) is .Some(found) {
+        if found.0 <= least { break }
+        c.step()
+        c.binary(found.0)?
+        c.emit(found.1, 0, 0)
+    }
+    c.depth -= 1
+}
+
+fn Compiler.unary(mut c: Compiler) fails { Oops } {
+    c.depth += 1
+    if c.depth > MAX_DEPTH { fail c.oops("Слишком много знаков подряд") }
+    match c.kind() {
+        .Minus => { c.step(); c.unary()?; c.emit(.Neg, 0, 0) },
+        .Plus => { c.step(); c.unary()?; c.emit(.Pos, 0, 0) },
+        .Tilde => { c.step(); c.unary()?; c.emit(.Inv, 0, 0) },
+        _ => {
+            c.postfix()?
+            if c.eat(.Pow) {
+                c.unary()?
+                c.emit(.Pow, 0, 0)
+            }
+        },
+    }
+    c.depth -= 1
+}
+
+fn Compiler.postfix(mut c: Compiler) fails { Oops } {
+    c.atom()?
+    while true {
+        match c.kind() {
+            .LSq => c.subscript()?,
+            .Dot => c.method()?,
+            .LPar => fail c.oops("Скобки здесь лишние: это не функция"),
+            _ => break,
+        }
+    }
+}
+
+fn Compiler.subscript(mut c: Compiler) fails { Oops } {
+    c.step()
+    let has_from = !(c.kind() is .Colon)
+    if has_from { c.expr()? } else { c.lit(.Nil) }
+    if c.eat(.Colon) {
+        if c.kind() is .RSq | .Colon { c.lit(.Nil) } else { c.expr()? }
+        if c.eat(.Colon) {
+            if c.kind() is .RSq { c.lit(.Nil) } else { c.expr()? }
+        } else {
+            c.lit(.Nil)
+        }
+        if !c.eat(.RSq) { fail c.oops("Не закрыта квадратная скобка") }
+        c.emit(.Slice, 0, 0)
+        return
+    }
+    if !c.eat(.RSq) { fail c.oops("В квадратных скобках должен быть один номер") }
+    c.emit(.Index, 0, 0)
+}
+
+fn Compiler.method(mut c: Compiler) fails { Oops } {
+    c.step()
+    let name = c.toks[c.at].text.clone()
+    let found: Option<u64> = .None
+    for i in 0..METHODS.len() {
+        if METHODS[i].0 == name { found = .Some(i) }
+    }
+    let .Some(m) = found else {
+        fail c.oops(if name == "add" || name == "push" { "Добавить в список — это append" } else { "Не знаю действия «.$name»" })
+    }
+    let at = c.at
+    c.step()
+    if !c.eat(.LPar) { fail c.oops_at(at, "После .$name нужны скобки: .$name()") }
+    let n: u32 = 0
+    let reverse = false
+    while !(c.kind() is .RPar) {
+        if name == "sort" && c.kind() is .Name && c.toks[c.at].text == "reverse" && c.kind_at(c.at + 1) is .Assign {
+            c.step()
+            c.step()
+            c.expr()?
+            reverse = true
+        } else {
+            c.expr()?
+            n += 1
+        }
+        if !c.eat(.Comma) { break }
+    }
+    if !c.eat(.RPar) { fail c.oops("Не закрыта скобка после .$name") }
+    if n < METHODS[m].2 || n > METHODS[m].3 { fail c.oops_at(at, "У .$name другое число значений в скобках") }
+    c.emit(.CallMethod, m.to_i32(), if reverse { 1 } else { n.to_i32() })
+}
+
+/// Вызов встроенной функции: имя уже прочитано, курсор стоит на скобке.
+fn Compiler.native_call(mut c: Compiler, i: u64) fails { Oops } {
+    let name = NATIVES[i].name.clone()
+    let at = c.at - 1
+    if !c.eat(.LPar) {
+        let how = if NATIVES[i].lo == 0 { "$name()" } else { "$name(...)" }
+        fail c.oops_at(at, "«$name» — это команда, после неё нужны скобки: $how")
+    }
+    if NATIVES[i].id is .Input { fail c.oops_at(at, "У робота нет клавиатуры, input() не сработает. Данные он берёт с датчиков") }
+    let n: u32 = 0
+    let end: i32 = 0
+    while !(c.kind() is .RPar | .Newline | .Eof) {
+        if c.kind() is .Name && c.kind_at(c.at + 1) is .Assign {
+            let key = c.toks[c.at].text.clone()
+            c.step()
+            c.step()
+            if NATIVES[i].id is .Print && (key == "end" || key == "sep") {
+                // журнал робота пишет каждую запись с новой строки
+                let before = c.prog.code.len()
+                c.expr()?
+                c.prog.code.truncate(before)
+            } else if NATIVES[i].id is .Sorted && key == "reverse" {
+                c.expr()?
+                end = 1
+            } else {
+                fail c.oops("У $name нет параметра «$key»")
+            }
+        } else {
+            c.expr()?
+            n += 1
+        }
+        if !c.eat(.Comma) { break }
+    }
+    if !c.eat(.RPar) { fail c.oops("Не закрыта скобка после $name") }
+    let lo = NATIVES[i].lo
+    let hi = NATIVES[i].hi
+    if n < lo || n > hi { fail c.oops_at(at, "Не то число значений в скобках. ${NATIVES[i].help}") }
+    c.emit(.CallNative, i.to_i32(), n.to_i32() + end)
+}
+
+/// Вызов своей функции по имени, с проверкой числа и имён параметров.
+fn Compiler.user_call(mut c: Compiler, f: u64) fails { Oops } {
+    let at = c.at
+    let name = c.prog.funcs[f].name.clone()
+    let params = c.prog.funcs[f].params.clone()
+    let required = params.len() - std.num.min(c.prog.funcs[f].optional.to_u64(), params.len())
+    c.load_name()?
+    c.step()
+    let given: u64 = 0
+    let named: Vec<str> = []
+    while !(c.kind() is .RPar | .Newline | .Eof) {
+        if c.kind() is .Name && c.kind_at(c.at + 1) is .Assign {
+            let key = c.toks[c.at].text.clone()
+            let .Some(slot) = position(params, key) else { fail c.oops("У функции $name нет параметра «$key»") }
+            let place = slot.to_u64()
+            if place < given + named.len() { fail c.oops("Именованные параметры пиши в том же порядке, что в def $name") }
+            while given + named.len() < place {
+                c.emit(.LoadUnset, 0, 0)
+                named.push("")
+            }
+            c.step()
+            c.step()
+            c.expr()?
+            named.push(move key)
+        } else {
+            if !named.is_empty() { fail c.oops("Сначала обычные значения, потом именованные") }
+            c.expr()?
+            given += 1
+        }
+        if !c.eat(.Comma) { break }
+    }
+    if !c.eat(.RPar) { fail c.oops("Не закрыта скобка после $name") }
+    let total = given + named.len()
+    if total > params.len() || (named.is_empty() && total < required) {
+        fail c.oops_at(at, "Функция $name ждёт значений: ${params.len()}, а получила $total")
+    }
+    while total < params.len() {
+        c.emit(.LoadUnset, 0, 0)
+        total += 1
+    }
+    c.emit(.Call, total.to_i32(), 0)
+}
+
+fn Compiler.atom(mut c: Compiler) fails { Oops } {
+    match c.kind() {
+        .Int => {
+            let v = c.toks[c.at].ival
+            c.lit(.Int(v))
+            c.step()
+        },
+        .Num => {
+            let v = c.toks[c.at].fval
+            c.lit(.Num(v))
+            c.step()
+        },
+        .True => { c.lit(.Bool(true)); c.step() },
+        .False => { c.lit(.Bool(false)); c.step() },
+        .None => { c.lit(.Nil); c.step() },
+        .Str | .FStr => c.text_atom()?,
+        .Name => {
+            if c.kind_at(c.at + 1) is .LPar {
+                let name = c.toks[c.at].text.clone()
+                let local = c.in_func && c.scope.names.contains(name)
+                if !local {
+                    for i in 0..c.prog.funcs.len() {
+                        if c.prog.funcs[i].name == name {
+                            c.user_call(i)?
+                            return
+                        }
+                    }
+                }
+            }
+            c.load_name()?
+        },
+        .LPar => {
+            c.step()
+            if c.eat(.RPar) { c.emit(.MakeTuple, 0, 0); return }
+            c.tuple_expr()?
+            if !c.eat(.RPar) { fail c.oops("Не закрыта скобка «(»") }
+        },
+        .LSq => c.list_atom()?,
+        .LCur => c.dict_atom()?,
+        .Assign => fail c.oops("Чтобы сравнить, нужны два знака: =="),
+        .Newline | .Eof | .Dedent => fail c.oops("Строка обрывается: здесь должно быть значение"),
+        .Colon => fail c.oops("Перед двоеточием не хватает условия или значения"),
+        .If | .While | .For | .Def | .Return | .Else | .Elif | .Import => fail c.oops("Здесь должно быть значение, а стоит слово Python"),
+        _ => fail c.oops("Здесь должно быть значение"),
+    }
+}
+
+fn Compiler.text_atom(mut c: Compiler) fails { Oops } {
+    let parts: i32 = 0
+    while c.kind() is .Str | .FStr {
+        let text = c.toks[c.at].text.clone()
+        if c.kind() is .FStr { c.f_string(text)? } else { c.lit(.Text(move text)) }
+        c.step()
+        parts += 1
+    }
+    if parts > 1 { c.emit(.Join, parts, 0) }
+}
+
+fn Compiler.f_string(mut c: Compiler, text: str) fails { Oops } {
+    let parts: i32 = 0
+    let plain = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if (b == '{' || b == '}') && i + 1 < text.len() && text.byte(i + 1) == b {
+            plain.push(if b == '{' { "{" } else { "}" })
+            i += 2
+            continue
+        }
+        if b == '}' { fail c.oops("В f-строке лишняя скобка «}»") }
+        if b != '{' {
+            let n: u64 = 1
+            while i + n < text.len() && !text.is_char_boundary(i + n) { n += 1 }
+            let piece = text[i..i + n].clone()
+            plain.push(piece)
+            i += n
+            continue
+        }
+        let j = i + 1
+        let depth: i64 = 0
+        let colon: Option<u64> = .None
+        while j < text.len() {
+            let k = text.byte(j)
+            if k == '(' || k == '[' || k == '{' { depth += 1 }
+            if k == ')' || k == ']' || (k == '}' && depth > 0) { depth -= 1 } else if k == '}' { break }
+            if k == ':' && depth == 0 && colon is .None { colon = .Some(j) }
+            j += 1
+        }
+        if j >= text.len() { fail c.oops("В f-строке не закрыта скобка «{»") }
+        let stop = colon ?? j
+        let inner = text[i + 1..stop].clone()
+        let spec = if colon is .Some(k) { text[k + 1..j].clone() } else { "" }
+        if inner.trim().is_empty() { fail c.oops("В f-строке пустые скобки {}") }
+        if !plain.is_empty() {
+            c.lit(.Text(std.mem.replace(mut plain, "")))
+            parts += 1
+        }
+        c.inner_expr(inner)?
+        c.prog.lits.push(.Text(move spec))
+        let s = c.prog.lits.len() - 1
+        c.emit(.Format, s.to_i32(), 0)
+        parts += 1
+        i = j + 1
+    }
+    if !plain.is_empty() || parts == 0 {
+        c.lit(.Text(move plain))
+        parts += 1
+    }
+    c.emit(.Join, parts, 0)
+}
+
+/// Выражение внутри f-строки разбирается отдельно, но с теми же именами.
+fn Compiler.inner_expr(mut c: Compiler, text: str) fails { Oops } {
+    c.depth += 1
+    if c.depth > MAX_DEPTH { fail c.oops("Слишком сложная f-строка") }
+    let line = c.line()
+    let col = c.toks[c.at].col
+    let toks = lex(text.trim()) catch { Oops { msg, .. } => fail Oops { line, col, msg: move msg } }
+    for t in mut toks {
+        t.line = line
+        t.col = col
+        t.end = col
+    }
+    let saved = std.mem.replace(mut c.toks, move toks)
+    let at = c.at
+    c.at = 0
+    let result = try c.tuple_expr()
+    let clean = c.kind() is .Newline | .Eof
+    let _ = std.mem.replace(mut c.toks, move saved)
+    c.at = at
+    match move result {
+        .Err(e) => fail e,
+        .Ok(_) => {},
+    }
+    if !clean { fail c.oops("В f-строке внутри {} лишние слова") }
+    c.depth -= 1
+}
+
+fn Compiler.list_atom(mut c: Compiler) fails { Oops } {
+    let open = c.at
+    c.step()
+    if c.eat(.RSq) { c.emit(.MakeList, 0, 0); return }
+    // [выражение for имя in ...]: for стоит на глубине этой скобки
+    let close = c.closing(open)
+    let depth: i64 = 0
+    let word: Option<u64> = .None
+    for i in open..close {
+        let k = c.toks[i].kind
+        if k is .LPar | .LSq | .LCur { depth += 1 }
+        if k is .RPar | .RSq | .RCur { depth -= 1 }
+        if k is .For && depth == 1 && word is .None { word = .Some(i) }
+    }
+    if word is .Some(w) {
+        c.comprehension(w, close)?
+        return
+    }
+    let n: i32 = 0
+    while !(c.kind() is .RSq) {
+        c.expr()?
+        n += 1
+        if !c.eat(.Comma) { break }
+    }
+    if !c.eat(.RSq) { fail c.oops("В списке не хватает запятой или закрывающей скобки ]") }
+    c.emit(.MakeList, n, 0)
+}
+
+fn Compiler.comprehension(mut c: Compiler, word: u64, close: u64) fails { Oops } {
+    let element = c.at
+    c.emit(.MakeList, 0, 0)
+    c.at = word
+    let kept = c.aliases.len()
+    let starts: Vec<i32> = []
+    let outs: Vec<u64> = []
+    while true {
+        if c.eat(.For) {
+            let names = c.loop_names()?
+            c.or_expr()?
+            c.emit(.Iter, 0, 0)
+            starts.push(c.here())
+            outs.push(c.jump(.ForIter))
+            if names.len() > 1 { c.emit(.Unpack, names.len().to_i32(), 0) }
+            for n in names { c.hidden_name(n) }
+        } else if c.eat(.If) {
+            c.or_expr()?
+            let again = starts[starts.len() - 1]
+            c.emit(.JumpFalse, again, 0)
+        } else {
+            break
+        }
+    }
+    if c.at != close { fail c.oops("Не понимаю конец этой записи списка") }
+    c.at = element
+    c.expr()?
+    if c.at != word { fail c.oops("Не понимаю первую часть этой записи списка") }
+    c.emit(.ListAppend, starts.len().to_i32(), 0)
+    // внутренний цикл кончился — продолжаем внешний
+    for k in 0..starts.len() {
+        let i = starts.len() - 1 - k
+        c.emit(.Jump, starts[i], 0)
+        c.land(outs[i])
+    }
+    c.aliases.truncate(kept)
+    c.at = close
+    c.step()
+}
+
+/// Имена между for и in.
+fn Compiler.loop_names(mut c: Compiler) -> Vec<str> fails { Oops } {
+    let names: Vec<str> = []
+    while c.kind() is .Name {
+        names.push(c.toks[c.at].text.clone())
+        c.step()
+        if !c.eat(.Comma) { break }
+    }
+    if names.is_empty() || !c.eat(.In) { fail c.oops("Пиши так: [x * 2 for x in список]") }
+    move names
+}
+
+/// Переменная записи списка живёт в своей ячейке и наружу не видна.
+fn Compiler.hidden_name(mut c: Compiler, name: str) {
+    let hidden = ".${c.hidden}"
+    c.hidden += 1
+    let slot: u32 = 0
+    if c.in_func {
+        c.scope.names.push(move hidden)
+        slot = (c.scope.names.len() - 1).to_u32()
+    } else {
+        c.prog.globals.push(move hidden)
+        slot = (c.prog.globals.len() - 1).to_u32()
+    }
+    c.aliases.push(Alias { name: name.clone(), slot })
+    c.emit(if c.in_func { .StoreLocal } else { .StoreGlobal }, slot.to_i32(), 0)
+}
+
+fn Compiler.dict_atom(mut c: Compiler) fails { Oops } {
+    c.step()
+    let n: i32 = 0
+    while !(c.kind() is .RCur) {
+        c.expr()?
+        if !c.eat(.Colon) { fail c.oops("В словаре пары пишут через двоеточие: {\"имя\": 5}") }
+        c.expr()?
+        n += 1
+        if !c.eat(.Comma) { break }
+    }
+    if !c.eat(.RCur) { fail c.oops("В словаре не хватает запятой или закрывающей скобки }") }
+    c.emit(.MakeDict, n, 0)
+}
+
+fn message_of(src: str) -> str {
+    try { let _ = compile(src)?; "" } catch { Oops { msg, line, .. } => "$line: $msg" }
+}
+
+test "обычная программа компилируется" {
+    assert message_of("while True:\n    if line_left() or line_right():\n        back(100)\n        wait(0.3)\n    elif distance() < 60:\n        motors(100, 100)\n    else:\n        motors(50, -50)\n") == ""
+    assert message_of("def go(p, t=1):\n    motors(p, p)\n    wait(t)\ngo(50)\ngo(50, 2)\ngo(p=3)\n") == ""
+    assert message_of("a, b = 1, 2\na, b = b, a\nx = [i * 2 for i in range(5) if i > 1]\nx[0] += 3\nprint(f'{a} и {x[0]:.1f}')\n") == ""
+}
+
+test "подсказки к частым ошибкам" {
+    assert message_of("if distance() < 5\n    stop()\n").contains("с if нужно двоеточие")
+    assert message_of("while True:\nstop()\n").contains("отступ")
+    assert message_of("if distance() = 5:\n    stop()\n").contains("==")
+    assert message_of("dictance()\n").contains("distance")
+    assert message_of("if line_left:\n    stop()\n").contains("line_left()")
+    assert message_of("distance = distance()\n").contains("команда робота")
+    assert message_of("While True:\n    stop()\n").contains("while")
+    assert message_of("x == 5\n").contains("сравнение") || message_of("x == 5\n").contains("Не знаю имени")
+    assert message_of("motors(5)\n").contains("левый")
+    assert message_of("if 1 > 0:\n    stop()\nelse if 2 > 1:\n    stop()\n").contains("elif")
+    assert message_of("x = randint(1, 2)\n").contains("randint")
+    assert message_of("import random\nx = random.randint(1, 2)\n") == ""
+}

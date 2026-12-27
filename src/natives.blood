@@ -1,0 +1,116 @@
+/// Команды, которые знает робот, и встроенные функции Python.
+namespace dohyo.py
+
+@derive(Copy, Eq, Show)
+pub enum Fn {
+    // робот
+    Motors, Stop, Forward, Back, Left, Right, Wait
+    Distance, DistanceLeft, DistanceRight, LineLeft, LineRight, LineBack, Heading, Speed, Touch, Timer
+    // Python
+    Print, Len, Abs, Min, Max, Sum, Round, ToInt, ToFloat, ToStr, ToBool, Range, Sorted, Reversed, ToList
+    Enumerate, Zip, Any, All, Input
+    // модули
+    RandInt, Random, Choice, Uniform, Sqrt, Sin, Cos, Atan2, Degrees, Radians, Floor, Ceil
+}
+
+pub struct NativeInfo { name: str, id: Fn, lo: u32, hi: u32, home: str, help: str }
+
+const MANY: u32 = 99
+
+pub const NATIVES: [NativeInfo; 49] = [
+    NativeInfo { name: "motors", id: .Motors, lo: 2, hi: 2, home: "robot", help: "motors(левый, правый) — два числа от -100 до 100" },
+    NativeInfo { name: "stop", id: .Stop, lo: 0, hi: 0, home: "robot", help: "stop() — остановиться" },
+    NativeInfo { name: "forward", id: .Forward, lo: 0, hi: 1, home: "robot", help: "forward(мощность) — ехать вперёд" },
+    NativeInfo { name: "back", id: .Back, lo: 0, hi: 1, home: "robot", help: "back(мощность) — ехать назад" },
+    NativeInfo { name: "left", id: .Left, lo: 0, hi: 1, home: "robot", help: "left(мощность) — поворачивать налево на месте" },
+    NativeInfo { name: "right", id: .Right, lo: 0, hi: 1, home: "robot", help: "right(мощность) — поворачивать направо на месте" },
+    NativeInfo { name: "wait", id: .Wait, lo: 1, hi: 1, home: "robot", help: "wait(секунды) — подождать; моторы продолжают крутиться" },
+    NativeInfo { name: "distance", id: .Distance, lo: 0, hi: 0, home: "robot", help: "distance() — сколько сантиметров до соперника впереди" },
+    NativeInfo { name: "distance_left", id: .DistanceLeft, lo: 0, hi: 0, home: "robot", help: "distance_left() — датчик, который смотрит налево вперёд" },
+    NativeInfo { name: "distance_right", id: .DistanceRight, lo: 0, hi: 0, home: "robot", help: "distance_right() — датчик, который смотрит направо вперёд" },
+    NativeInfo { name: "line_left", id: .LineLeft, lo: 0, hi: 0, home: "robot", help: "line_left() — левый передний датчик видит белую линию?" },
+    NativeInfo { name: "line_right", id: .LineRight, lo: 0, hi: 0, home: "robot", help: "line_right() — правый передний датчик видит белую линию?" },
+    NativeInfo { name: "line_back", id: .LineBack, lo: 0, hi: 0, home: "robot", help: "line_back() — задний датчик видит белую линию?" },
+    NativeInfo { name: "heading", id: .Heading, lo: 0, hi: 0, home: "robot", help: "heading() — на сколько градусов робот повернулся вправо от старта; влево — с минусом" },
+    NativeInfo { name: "speed", id: .Speed, lo: 0, hi: 0, home: "robot", help: "speed() — настоящая скорость робота, см/с" },
+    NativeInfo { name: "touch", id: .Touch, lo: 0, hi: 0, home: "robot", help: "touch() — робот касается соперника?" },
+    NativeInfo { name: "timer", id: .Timer, lo: 0, hi: 0, home: "robot", help: "timer() — сколько секунд идёт раунд" },
+    NativeInfo { name: "print", id: .Print, lo: 0, hi: MANY, home: "", help: "print(что угодно) — написать в журнал робота" },
+    NativeInfo { name: "len", id: .Len, lo: 1, hi: 1, home: "", help: "len(список) — длина списка или строки" },
+    NativeInfo { name: "abs", id: .Abs, lo: 1, hi: 1, home: "", help: "abs(число) — число без знака" },
+    NativeInfo { name: "min", id: .Min, lo: 1, hi: MANY, home: "", help: "min(a, b) или min(список)" },
+    NativeInfo { name: "max", id: .Max, lo: 1, hi: MANY, home: "", help: "max(a, b) или max(список)" },
+    NativeInfo { name: "sum", id: .Sum, lo: 1, hi: 1, home: "", help: "sum(список) — сумма" },
+    NativeInfo { name: "round", id: .Round, lo: 1, hi: 2, home: "", help: "round(число, знаков)" },
+    NativeInfo { name: "int", id: .ToInt, lo: 1, hi: 1, home: "", help: "int(значение) — целое число" },
+    NativeInfo { name: "float", id: .ToFloat, lo: 1, hi: 1, home: "", help: "float(значение) — дробное число" },
+    NativeInfo { name: "str", id: .ToStr, lo: 1, hi: 1, home: "", help: "str(значение) — строка" },
+    NativeInfo { name: "bool", id: .ToBool, lo: 1, hi: 1, home: "", help: "bool(значение) — True или False" },
+    NativeInfo { name: "range", id: .Range, lo: 1, hi: 3, home: "", help: "range(n) или range(от, до, шаг)" },
+    NativeInfo { name: "sorted", id: .Sorted, lo: 1, hi: 1, home: "", help: "sorted(список)" },
+    NativeInfo { name: "reversed", id: .Reversed, lo: 1, hi: 1, home: "", help: "reversed(список)" },
+    NativeInfo { name: "list", id: .ToList, lo: 0, hi: 1, home: "", help: "list(что-то) — список" },
+    NativeInfo { name: "enumerate", id: .Enumerate, lo: 1, hi: 1, home: "", help: "enumerate(список) — пары номер, значение" },
+    NativeInfo { name: "zip", id: .Zip, lo: 2, hi: 2, home: "", help: "zip(a, b) — пары из двух списков" },
+    NativeInfo { name: "any", id: .Any, lo: 1, hi: 1, home: "", help: "any(список)" },
+    NativeInfo { name: "all", id: .All, lo: 1, hi: 1, home: "", help: "all(список)" },
+    NativeInfo { name: "input", id: .Input, lo: 0, hi: 1, home: "", help: "у робота нет клавиатуры" },
+    NativeInfo { name: "randint", id: .RandInt, lo: 2, hi: 2, home: "random", help: "random.randint(от, до) — случайное целое" },
+    NativeInfo { name: "random", id: .Random, lo: 0, hi: 0, home: "random", help: "random.random() — случайное от 0 до 1" },
+    NativeInfo { name: "choice", id: .Choice, lo: 1, hi: 1, home: "random", help: "random.choice(список) — случайный элемент" },
+    NativeInfo { name: "uniform", id: .Uniform, lo: 2, hi: 2, home: "random", help: "random.uniform(от, до) — случайное дробное" },
+    NativeInfo { name: "sqrt", id: .Sqrt, lo: 1, hi: 1, home: "math", help: "math.sqrt(x) — корень" },
+    NativeInfo { name: "sin", id: .Sin, lo: 1, hi: 1, home: "math", help: "math.sin(радианы)" },
+    NativeInfo { name: "cos", id: .Cos, lo: 1, hi: 1, home: "math", help: "math.cos(радианы)" },
+    NativeInfo { name: "atan2", id: .Atan2, lo: 2, hi: 2, home: "math", help: "math.atan2(y, x)" },
+    NativeInfo { name: "degrees", id: .Degrees, lo: 1, hi: 1, home: "math", help: "math.degrees(радианы)" },
+    NativeInfo { name: "radians", id: .Radians, lo: 1, hi: 1, home: "math", help: "math.radians(градусы)" },
+    NativeInfo { name: "floor", id: .Floor, lo: 1, hi: 1, home: "math", help: "math.floor(x) — вниз до целого" },
+    NativeInfo { name: "ceil", id: .Ceil, lo: 1, hi: 1, home: "math", help: "math.ceil(x) — вверх до целого" },
+]
+
+/// Время как в настоящем Python: time.sleep и time.time — те же wait и timer.
+const TIME_NAMES: [(str, str); 2] = [("sleep", "wait"), ("time", "timer")]
+
+pub const MODULES: [str; 4] = ["robot", "random", "math", "time"]
+
+fn is_module(name: str) -> bool {
+    for m in MODULES { if m == name { return true } }
+    false
+}
+
+/// Номер функции `name` из модуля `home`; пустой `home` — без модуля.
+fn native_index(home: str, name: str) -> Option<u64> {
+    if home == "time" {
+        for t in TIME_NAMES {
+            if t.0 == name { return native_index("robot", t.1) }
+        }
+        return .None
+    }
+    for i in 0..NATIVES.len() {
+        if NATIVES[i].name == name && NATIVES[i].home == home { return .Some(i) }
+    }
+    .None
+}
+
+/// Номер функции, которую можно звать без модуля.
+fn bare_native(name: str) -> Option<u64> {
+    if native_index("robot", name) is .Some(i) { return .Some(i) }
+    native_index("", name)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Method {
+    Append, Pop, Insert, Remove, Index, Count, Sort, Reverse, Clear, Extend, Copy
+    Upper, Lower, Split, Strip, Replace, Find, StartsWith, EndsWith, Join, IsDigit
+    Get, Keys, Values, Items
+}
+
+pub const METHODS: [(str, Method, u32, u32); 25] = [
+    ("append", .Append, 1, 1), ("pop", .Pop, 0, 2), ("insert", .Insert, 2, 2), ("remove", .Remove, 1, 1),
+    ("index", .Index, 1, 1), ("count", .Count, 1, 1), ("sort", .Sort, 0, 0), ("reverse", .Reverse, 0, 0),
+    ("clear", .Clear, 0, 0), ("extend", .Extend, 1, 1), ("copy", .Copy, 0, 0), ("upper", .Upper, 0, 0),
+    ("lower", .Lower, 0, 0), ("split", .Split, 0, 1), ("strip", .Strip, 0, 0), ("replace", .Replace, 2, 2),
+    ("find", .Find, 1, 1), ("startswith", .StartsWith, 1, 1), ("endswith", .EndsWith, 1, 1), ("join", .Join, 1, 1),
+    ("isdigit", .IsDigit, 0, 0), ("get", .Get, 1, 2), ("keys", .Keys, 0, 0), ("values", .Values, 0, 0), ("items", .Items, 0, 0),
+]

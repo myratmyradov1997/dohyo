@@ -1,0 +1,407 @@
+/// Бой: раунд из двух программ и двух тел, серия раундов, запись для просмотра.
+namespace dohyo.sim
+
+/// Длина такта программы, с.
+const TICK: f64 = 0.01
+const STEPS_PER_TICK: u64 = 4
+/// Сколько команд успевает робот за такт.
+const FUEL: i64 = 400
+pub const ROUND_LIMIT: f64 = 40.0
+/// Столько секунд без движения — и раунд останавливают.
+const STILL_LIMIT: f64 = 4.0
+/// Сцепились, столько секунд толкаются, а к краю не приближаются — судья разводит роботов, но не больше трёх раз.
+const CLINCH_LIMIT: f64 = 3.0
+const MAX_RESTARTS: u64 = 3
+/// Раз в сколько тактов кадр попадает в запись.
+const FRAME_EVERY: u64 = 3
+pub const ROUNDS: u64 = 5
+
+@derive(Copy, Eq, Show)
+pub enum Reason { Out, Both, Still, Clinch, Time, Goal, Fail }
+
+pub fn Reason.code(r: Reason) -> str {
+    match r { .Out => "out", .Both => "both", .Still => "still", .Clinch => "clinch", .Time => "time", .Goal => "goal", .Fail => "fail" }
+}
+
+/// Чем кончился раунд: winner 0 — ничья, 1 — первый, 2 — второй.
+@derive(Copy)
+pub struct Outcome { winner: u64, reason: Reason, time: f64 }
+
+pub struct Fighter { prog: dohyo.py.Program, gear: Gear = .Normal }
+
+@derive(Copy, Eq)
+pub enum Foe { Robot, Cube, Nobody }
+
+pub struct Round {
+    a: Body
+    b: Body
+    va: dohyo.py.Vm
+    vb: dohyo.py.Vm
+    foe: Foe = .Robot
+    t: f64 = 0.0
+    ticks: u64 = 0
+    rng: std.rand.Rng
+    start_a: f64
+    start_b: f64
+    // где роботы были при последней проверке «стоят на месте»
+    mark_t: f64 = 0.0
+    mark_a: Body
+    mark_b: Body
+    first: dohyo.py.Program = dohyo.py.Program {}
+    second: dohyo.py.Program = dohyo.py.Program {}
+    restarts: u64 = 0
+    // с какого времени толкаются без успеха и как далеко от центра была эта пара
+    hold_t: f64 = 0.0
+    hold_r: f64 = 0.0
+    // когда корпуса касались в последний раз: контакт дребезжит
+    met: f64 = -1.0
+    // начало текущей схватки: после разведения время программ идёт заново
+    since: f64 = 0.0
+    notes: Vec<dohyo.py.Note> = []
+    /// Номер миссии; None — обычный бой.
+    task: Option<u64> = .None
+    track: Track = Track {}
+}
+
+/// Расстановка раунда `index`: лицом, спиной, боком и дважды случайно. Всегда одинаково честная для обоих.
+fn placing(index: u64, mut rng: std.rand.Rng) -> (Body, Body) {
+    let pi = std.f64.PI
+    let ring = rng.unit() * pi * 2.0
+    let turn = match index % ROUNDS {
+        0 => 0.0,
+        1 => pi,
+        2 => pi / 2.0,
+        3 => -pi / 2.0 + (rng.unit() - 0.5) * 0.8,
+        _ => rng.unit() * pi * 2.0,
+    }
+    let away = 0.22 + rng.unit() * 0.04
+    let (s, c) = std.f64.sin_cos(ring)
+    let a = Body { x: -c * away, y: -s * away, a: ring + turn }
+    let b = Body { x: c * away, y: s * away, a: ring + pi + turn }
+    (a, b)
+}
+
+fn motors_differ(mut b: Body, mut rng: std.rand.Rng) {
+    b.gain_l = 1.0 + (rng.unit() - 0.5) * 0.05
+    b.gain_r = 1.0 + (rng.unit() - 0.5) * 0.05
+    b.grip = 1.0 + (rng.unit() - 0.5) * 0.12
+}
+
+pub fn Round.new(first: Fighter, second: Fighter, seed: u64, index: u64) -> Round {
+    let rng = std.rand.seeded(seed * 7919 + index * 104729 + 17)
+    let (a, b) = placing(index, mut rng)
+    a.gear = first.gear
+    b.gear = second.gear
+    motors_differ(mut a, mut rng)
+    motors_differ(mut b, mut rng)
+    Round.staged(first, second, a, b, .Robot, rng.next())
+}
+
+pub fn Round.staged(first: Fighter, second: Fighter, a: Body, b: Body, foe: Foe, seed: u64) -> Round {
+    let rng = std.rand.seeded(seed)
+    let sa = rng.next()
+    let sb = rng.next()
+    Round {
+        a, b, foe, start_a: a.a, start_b: b.a, mark_a: a, mark_b: b, first: first.prog.clone(), second: second.prog.clone(),
+        va: dohyo.py.Vm.new(first.prog, sa), vb: dohyo.py.Vm.new(second.prog, sb), rng
+    }
+}
+
+/// Показания датчиков робота `me`, с небольшим шумом, как у настоящих.
+fn sense(me: Body, foe: Body, alone: bool, start: f64, t: f64, mut rng: std.rand.Rng, mut p: dohyo.py.Port) {
+    let front = 100.0
+    let left = 100.0
+    let right = 100.0
+    if !alone {
+        front = noisy(see(me, foe, HALF, 0.0, 0.0), mut rng)
+        left = noisy(see(me, foe, HALF, HALF, 0.8), mut rng)
+        right = noisy(see(me, foe, HALF, -HALF, -0.8), mut rng)
+    }
+    p.front = front
+    p.left = left
+    p.right = right
+    p.line_left = on_line(me, 0.065, 0.06)
+    p.line_right = on_line(me, 0.065, -0.06)
+    p.line_back = on_line(me, -0.07, 0.0)
+    p.heading = (start - me.a) * 180.0 / std.f64.PI
+    p.speed = me.forward_speed() * 100.0
+    p.touch = me.touch
+    p.time = t
+}
+
+fn noisy(d: f64, mut rng: std.rand.Rng) -> f64 {
+    if d >= 100.0 { return 100.0 }
+    let x = d * (1.0 + (rng.unit() - 0.5) * 0.02) + (rng.unit() - 0.5) * 0.4
+    if x < 0.0 { 0.0 } else { x }
+}
+
+/// Один такт: датчики, программы, физика.
+pub fn Round.tick(mut r: Round) {
+    let alone = r.foe is .Nobody
+    sense(r.a, r.b, alone, r.start_a, r.t - r.since, mut r.rng, mut r.va.port)
+    r.va.run(FUEL)
+    r.a.want_l = r.va.port.motor_left / 100.0
+    r.a.want_r = r.va.port.motor_right / 100.0
+    if r.va.life is .Failed { r.a.want_l = 0.0; r.a.want_r = 0.0 }
+    if r.foe is .Robot {
+        sense(r.b, r.a, false, r.start_b, r.t - r.since, mut r.rng, mut r.vb.port)
+        r.vb.run(FUEL)
+        r.b.want_l = r.vb.port.motor_left / 100.0
+        r.b.want_r = r.vb.port.motor_right / 100.0
+        if r.vb.life is .Failed { r.b.want_l = 0.0; r.b.want_r = 0.0 }
+    }
+    let was = r.a
+    for _ in 0..STEPS_PER_TICK { step(mut r.a, mut r.b, alone) }
+    r.ticks += 1
+    r.t = r.ticks.to_f64() * TICK
+    if r.task is .Some(task) { r.follow(was, task) }
+}
+
+fn moved(a: Body, b: Body) -> bool {
+    std.f64.hypot(a.x - b.x, a.y - b.y) > 0.03 || (a.a - b.a).abs() > 0.5
+}
+
+/// Судья разводит сцепившихся: новая расстановка, программы запускаются сначала.
+fn Round.restart(mut r: Round) {
+    r.keep_notes()
+    let (a, b) = placing(r.rng.below(ROUNDS), mut r.rng)
+    let was_a = r.a
+    let was_b = r.b
+    r.a = Body { x: a.x, y: a.y, a: a.a, vx: 0.0, vy: 0.0, w: 0.0, now_l: 0.0, now_r: 0.0, load: 1.0, touch: false, ..was_a }
+    r.b = Body { x: b.x, y: b.y, a: b.a, vx: 0.0, vy: 0.0, w: 0.0, now_l: 0.0, now_r: 0.0, load: 1.0, touch: false, ..was_b }
+    r.start_a = a.a
+    r.start_b = b.a
+    r.va = dohyo.py.Vm.new(r.first, r.rng.next())
+    r.vb = dohyo.py.Vm.new(r.second, r.rng.next())
+    r.since = r.t
+    r.hold_t = r.t
+    r.mark_t = r.t
+    r.mark_a = r.a
+    r.mark_b = r.b
+    r.restarts += 1
+}
+
+/// Переносит журнал программы в журнал раунда с общим временем.
+fn Round.keep_notes(mut r: Round) {
+    let fresh = std.mem.take(mut r.va.notes)
+    for n in fresh { r.notes.push(dohyo.py.Note { time: n.time + r.since, text: n.text.clone() }) }
+}
+
+/// Кончился ли раунд.
+pub fn Round.judge(mut r: Round) -> Option<Outcome> {
+    let a_out = r.a.radius() > RING
+    let b_out = !(r.foe is .Nobody) && r.b.radius() > RING
+    if a_out && b_out { return .Some(Outcome { winner: 0, reason: .Both, time: r.t }) }
+    if a_out { return .Some(Outcome { winner: 2, reason: .Out, time: r.t }) }
+    if b_out { return .Some(Outcome { winner: 1, reason: .Out, time: r.t }) }
+    if r.t >= ROUND_LIMIT { return .Some(Outcome { winner: 0, reason: .Time, time: r.t }) }
+    let away = std.f64.hypot(r.a.x + r.b.x, r.a.y + r.b.y) / 2.0
+    if r.a.touch { r.met = r.t }
+    if !(r.foe is .Robot) || r.t - r.met > 0.25 || away > r.hold_r + 0.05 {
+        r.hold_t = r.t
+        r.hold_r = away
+    } else if r.t - r.hold_t > CLINCH_LIMIT && r.va.life is .Running && r.vb.life is .Running {
+        if r.restarts >= MAX_RESTARTS { return .Some(Outcome { winner: 0, reason: .Clinch, time: r.t }) }
+        r.restart()
+        return .None
+    }
+    if moved(r.a, r.mark_a) || moved(r.b, r.mark_b) {
+        r.mark_a = r.a
+        r.mark_b = r.b
+        r.mark_t = r.t
+    } else if r.t - r.mark_t > STILL_LIMIT {
+        return .Some(Outcome { winner: 0, reason: .Still, time: r.t })
+    }
+    .None
+}
+
+/// Раунд без записи: только итог.
+pub fn play(first: Fighter, second: Fighter, seed: u64, index: u64) -> Outcome {
+    let r = Round.new(first, second, seed, index)
+    while true {
+        r.tick()
+        if r.judge() is .Some(o) { return o }
+    }
+    Outcome { winner: 0, reason: .Time, time: 0.0 }
+}
+
+/// Счёт серии из пяти раундов.
+@derive(Copy)
+pub struct Score { a: u64 = 0, b: u64 = 0, draws: u64 = 0 }
+
+/// 1 — серию выиграл первый, 2 — второй, 0 — ничья.
+pub fn Score.winner(s: Score) -> u64 { if s.a > s.b { 1 } else if s.b > s.a { 2 } else { 0 } }
+
+pub fn Score.add(mut s: Score, o: Outcome) {
+    match o.winner { 1 => s.a += 1, 2 => s.b += 1, _ => s.draws += 1 }
+}
+
+pub fn series(first: Fighter, second: Fighter, seed: u64) -> Score {
+    let s = Score {}
+    for i in 0..ROUNDS { s.add(play(first, second, seed, i)) }
+    s
+}
+
+// ---- запись для просмотра ----
+
+/// Всё, что нужно браузеру, чтобы показать раунд: кадры, строки программы, переменные, журнал.
+pub struct Tape {
+    a: std.bytes.Bytes = std.bytes.Bytes.new()
+    b: std.bytes.Bytes = std.bytes.Bytes.new()
+    watch: std.bytes.Bytes = std.bytes.Bytes.new()
+    last: Vec<(str, str)> = []
+    changes: u64 = 0
+    frames: u64 = 0
+    /// Кадры, с которых началась новая схватка после разведения.
+    cuts: Vec<u64> = []
+}
+
+fn push_robot(mut out: std.bytes.Bytes, b: Body, v: dohyo.py.Vm) {
+    if out.len() > 0 { out.push_byte(',') }
+    let p = v.port
+    let bits: i64 = (if p.line_left { 1 } else { 0 }) + (if p.line_right { 2 } else { 0 }) + (if p.line_back { 4 } else { 0 })
+        + (if p.touch { 8 } else { 0 }) + (if v.life is .Failed { 16 } else { 0 }) + (if v.life is .Done { 32 } else { 0 })
+    let row: [i64; 10] = [
+        (b.x * 10000.0).round().to_i64(), (b.y * 10000.0).round().to_i64(), (b.a * 1000.0).round().to_i64(),
+        (b.want_l * 100.0).round().to_i64(), (b.want_r * 100.0).round().to_i64(),
+        p.front.round().to_i64(), p.left.round().to_i64(), p.right.round().to_i64(), bits, v.line.to_i64(),
+    ]
+    for i in 0..row.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_i64(row[i])
+    }
+}
+
+pub fn Tape.frame(mut t: Tape, r: Round) {
+    if r.restarts > t.cuts.len() { t.cuts.push(t.frames) }
+    push_robot(mut t.a, r.a, r.va)
+    if !(r.foe is .Nobody) { push_robot(mut t.b, r.b, r.vb) }
+    if t.changes < 4000 {
+        let now = r.va.watch()
+        for pair in now {
+            let known = false
+            for old in t.last { if old.0 == pair.0 && old.1 == pair.1 { known = true } }
+            if known { continue }
+            if t.changes > 0 { t.watch.push_byte(',') }
+            t.changes += 1
+            t.watch.push_byte('[')
+            t.watch.push_u64(t.frames)
+            t.watch.push_byte(',')
+            push_json(mut t.watch, pair.0)
+            t.watch.push_byte(',')
+            push_json(mut t.watch, pair.1)
+            t.watch.push_byte(']')
+        }
+        t.last = move now
+    }
+    t.frames += 1
+}
+
+/// Строка в кавычках JSON.
+pub fn push_json(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+}
+
+fn push_error(mut out: std.bytes.Bytes, v: dohyo.py.Vm) {
+    if v.error is .Some(e) {
+        out.push_str("{\"line\":")
+        out.push_u64(e.line.to_u64())
+        out.push_str(",\"msg\":")
+        push_json(mut out, e.msg)
+        out.push_str("}")
+    } else {
+        out.push_str("null")
+    }
+}
+
+/// Записывает раунд до конца: бой судит `judge`, миссию — её собственный судья.
+pub fn record(mut r: Round) -> (Outcome, std.bytes.Bytes) {
+    let tape = Tape {}
+    tape.frame(r)
+    let over = Outcome { winner: 0, reason: .Time, time: 0.0 }
+    let done_at: f64 = -1.0
+    while true {
+        r.tick()
+        if r.ticks % FRAME_EVERY == 0 { tape.frame(r) }
+        if r.va.life is .Done && done_at < 0.0 { done_at = r.t }
+        let verdict = if r.task is .Some(task) { r.judge_task(task) } else { r.judge() }
+        if verdict is .Some(o) { over = o; break }
+    }
+    // ещё полсекунды по инерции, чтобы падение было видно
+    r.a.want_l = 0.0
+    r.a.want_r = 0.0
+    r.b.want_l = 0.0
+    r.b.want_r = 0.0
+    for i in 0..45u64 {
+        for _ in 0..STEPS_PER_TICK { step(mut r.a, mut r.b, r.foe is .Nobody) }
+        if i % FRAME_EVERY == 2 { tape.frame(r) }
+    }
+    r.keep_notes()
+    let out = std.bytes.Bytes.with_capacity(tape.a.len() + tape.b.len() + 4096)
+    out.push_str("{\"winner\":")
+    out.push_u64(over.winner)
+    out.push_str(",\"reason\":\"${over.reason.code()}\",\"time\":")
+    push_real(mut out, over.time)
+    out.push_str(",\"dt\":0.03,\"frames\":")
+    out.push_u64(tape.frames)
+    out.push_str(",\"foe\":\"${match r.foe { .Robot => "robot", .Cube => "cube", .Nobody => "none" }}\",\"a\":[")
+    out.push_bytes(tape.a.view_of())
+    out.push_str("],\"b\":[")
+    out.push_bytes(tape.b.view_of())
+    out.push_str("],\"cuts\":[")
+    for i in 0..tape.cuts.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_u64(tape.cuts[i])
+    }
+    out.push_str("],\"watch\":[")
+    out.push_bytes(tape.watch.view_of())
+    out.push_str("],\"log\":[")
+    for i in 0..r.notes.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_byte('[')
+        push_real(mut out, r.notes[i].time)
+        out.push_byte(',')
+        push_json(mut out, r.notes[i].text)
+        out.push_byte(']')
+    }
+    out.push_str("],\"done\":")
+    if done_at < 0.0 { out.push_str("null") } else { push_real(mut out, done_at) }
+    out.push_str(",\"error\":")
+    push_error(mut out, r.va)
+    out.push_str(",\"foeError\":")
+    push_error(mut out, r.vb)
+    out.push_str("}")
+    (over, move out)
+}
+
+pub fn push_real(mut out: std.bytes.Bytes, x: f64) {
+    let s = ""
+    std.text.push_f64(mut s, x, 2)
+    out.push_str(s)
+}
+
+/// Запись одного раунда обычного боя.
+pub fn record_round(first: Fighter, second: Fighter, seed: u64, index: u64) -> (Outcome, std.bytes.Bytes) {
+    let r = Round.new(first, second, seed, index)
+    record(mut r)
+}
+
+fn fighter(src: str, gear: Gear) -> Fighter fails { dohyo.py.Oops } { Fighter { prog: dohyo.py.compile(src)?, gear } }
+
+test "нападающий выталкивает стоящего" {
+    let bull = fighter("while True:\n    if line_left() or line_right():\n        back(100)\n        wait(0.3)\n        right(60)\n        wait(0.3)\n    elif distance() < 80:\n        forward(100)\n    else:\n        right(50)\n", .Normal)?
+    let log = fighter("stop()\n", .Normal)?
+    let s = series(bull, log, 5)
+    assert s.a >= 4
+    assert series(log, log, 5).draws == 5
+}
+
+test "запись раунда — правильный JSON и повторяется один в один" {
+    let bull = fighter("n = 0\nwhile True:\n    n += 1\n    print('шаг', n)\n    forward(60)\n    wait(0.2)\n", .Normal)?
+    let one = record_round(bull, bull, 9, 0)
+    let two = record_round(bull, bull, 9, 0)
+    let text = one.1.to_str()?
+    assert text == two.1.to_str()?
+    let _ = std.json.format_pretty(text)?
+    assert text.contains("шаг 1")
+}

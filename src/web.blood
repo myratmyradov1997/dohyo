@@ -1,0 +1,235 @@
+/// Сервер: страницы, ответы ученикам, экран турнира и запись на диск.
+namespace dohyo.web
+
+
+const JSON: str = "application/json; charset=utf-8"
+
+@derive(std.Json)
+struct MissionInfo { title: str, topic: str, text: str, hint: str, starter: str, variants: u64, marks: Vec<Vec<f64>> }
+
+@derive(std.Json)
+struct BotInfo { rank: str, name: str, about: str, gear: u64 }
+
+@derive(std.Json)
+struct WordInfo { name: str, home: str, help: str }
+
+@derive(std.Json)
+struct Meta { missions: Vec<MissionInfo>, bots: Vec<BotInfo>, words: Vec<WordInfo>, ring: f64, white: f64, half: f64, mark: f64, version: str }
+
+/// Всё неизменное, что нужно странице при загрузке.
+fn meta() -> str {
+    let missions: Vec<MissionInfo> = []
+    for i in 0..dohyo.sim.MISSIONS.len() {
+        let m = dohyo.sim.MISSIONS[i]
+        let marks: Vec<Vec<f64>> = []
+        for p in dohyo.sim.marks(i) { marks.push([p.0, p.1]) }
+        missions.push(MissionInfo { title: m.title.clone(), topic: m.topic.clone(), text: m.text.clone(), hint: m.hint.clone(), starter: m.starter.clone(), variants: m.variants, marks })
+    }
+    let bots: Vec<BotInfo> = []
+    for i in 0..dohyo.sim.BOTS.len() {
+        let b = dohyo.sim.BOTS[i]
+        bots.push(BotInfo { rank: b.rank.clone(), name: b.name.clone(), about: b.about.clone(), gear: b.gear.index() })
+    }
+    let words: Vec<WordInfo> = []
+    for i in 0..dohyo.py.NATIVES.len() {
+        let n = dohyo.py.NATIVES[i]
+        words.push(WordInfo { name: n.name.clone(), home: n.home.clone(), help: n.help.clone() })
+    }
+    std.json.encode(Meta { missions, bots, words, ring: dohyo.sim.RING, white: dohyo.sim.WHITE, half: dohyo.sim.HALF, mark: dohyo.sim.MARK, version: "1.0" })
+}
+
+fn json(text: str) -> http.Response { http.Response.text(200, text.clone()).with_content_type(JSON).with_header("Cache-Control", "no-store") }
+
+fn raw(move bytes: std.bytes.Bytes) -> http.Response {
+    http.Response.bytes(200, std.bytes.Bytes.into_vec(move bytes)).with_content_type(JSON).with_header("Cache-Control", "no-store")
+}
+
+@derive(std.Json)
+struct Refusal { why: str }
+
+fn refuse(status: u16, why: str) -> http.Response {
+    http.Response.text(status, std.json.encode(Refusal { why: why.clone() })).with_content_type(JSON)
+}
+
+const R_META: u32 = 100
+const R_JOIN: u32 = 101
+const R_ME: u32 = 102
+const R_CHECK: u32 = 103
+const R_MISSION: u32 = 104
+const R_FIGHT: u32 = 105
+const R_REPLAY: u32 = 106
+const R_BOT: u32 = 107
+const R_SUBMIT: u32 = 108
+const R_ARENA: u32 = 109
+const R_CUP: u32 = 110
+const R_CUP_TAPE: u32 = 111
+const R_CLASS: u32 = 120
+const R_PUPIL: u32 = 121
+const R_REMOVE: u32 = 122
+const R_CUP_START: u32 = 123
+const R_CUP_NEXT: u32 = 124
+const R_CUP_STOP: u32 = 125
+
+pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>): http.App {
+    let about: str = meta()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..PAGES.len() { b.add(.Get, PAGES[i].path, i.to_u32())? }
+        b.add(.Get, "/api/meta", R_META)?
+        b.add(.Post, "/api/join", R_JOIN)?
+        b.add(.Get, "/api/me", R_ME)?
+        b.add(.Post, "/api/check", R_CHECK)?
+        b.add(.Post, "/api/mission/{n}", R_MISSION)?
+        b.add(.Post, "/api/fight", R_FIGHT)?
+        b.add(.Post, "/api/replay", R_REPLAY)?
+        b.add(.Get, "/api/bot/{n}", R_BOT)?
+        b.add(.Post, "/api/submit", R_SUBMIT)?
+        b.add(.Get, "/api/arena", R_ARENA)?
+        b.add(.Get, "/api/cup", R_CUP)?
+        b.add(.Get, "/api/cup/{duel}/{round}", R_CUP_TAPE)?
+        b.add(.Get, "/api/class", R_CLASS)?
+        b.add(.Get, "/api/class/{id}", R_PUPIL)?
+        b.add(.Post, "/api/class/{id}/remove", R_REMOVE)?
+        b.add(.Post, "/api/cup/start", R_CUP_START)?
+        b.add(.Post, "/api/cup/next", R_CUP_NEXT)?
+        b.add(.Post, "/api/cup/stop", R_CUP_STOP)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let id = req.route_id
+        if id.to_u64() < PAGES.len() {
+            let p = PAGES[id.to_u64()]
+            return http.Response.text(200, p.text.clone()).with_content_type(p.kind).with_header("Cache-Control", "no-cache")
+        }
+        if id == R_META { return json(about) }
+        std.sync.Shared.with_mutex(hall, { mut h => answer(mut h, req) })
+    }
+}
+
+fn number(req: http.Request, i: u64) -> u64 fails { dohyo.hall.No } {
+    let text = req.param(i) ?? fail dohyo.hall.No { status: 404, why: "Нет такой страницы." }
+    std.num.parse_u64(text) ?? fail dohyo.hall.No { status: 404, why: "Нет такой страницы." }
+}
+
+fn body<T: std.Json>(req: http.Request) -> T fails { dohyo.hall.No } {
+    std.json.decode_bytes<T>(req.body_bytes()) ?? fail dohyo.hall.No { status: 400, why: "Запрос не разобрать." }
+}
+
+/// Программа в запросе не длиннее, чем принимает компилятор.
+fn run_body(req: http.Request) -> dohyo.hall.RunIn fails { dohyo.hall.No } {
+    let q = body<dohyo.hall.RunIn>(req)?
+    if q.code.len() > dohyo.py.MAX_SOURCE { fail dohyo.hall.No { status: 400, why: "Программа слишком длинная." } }
+    q
+}
+
+fn answer(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response {
+    try { reply(mut h, req)? } catch { dohyo.hall.No { status, why } => refuse(status, why) }
+}
+
+fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { dohyo.hall.No } {
+    let token = req.header("x-token") ?? ""
+    let teacher = h.is_teacher(req.header("x-pin") ?? "")
+    if req.route_id >= R_CLASS && !teacher { fail dohyo.hall.No { status: 403, why: "Нужен код учителя." } }
+    match req.route_id {
+        R_JOIN => json(std.json.encode(h.join(body<dohyo.hall.JoinIn>(req)?)?)),
+        R_ME => json(std.json.encode(h.me(token)?)),
+        R_CHECK => json(dohyo.hall.check(run_body(req)?)),
+        R_MISSION => raw(h.mission(token, number(req, 0)?, run_body(req)?)?),
+        R_FIGHT => raw(h.fight(token, run_body(req)?)?),
+        R_REPLAY => raw(h.replay(token, run_body(req)?)?),
+        R_BOT => json(std.json.encode(h.bot_code(token, number(req, 0)?)?)),
+        R_SUBMIT => json(h.submit(token, run_body(req)?)?),
+        R_ARENA => json(h.arena()),
+        R_CUP => json(h.cup_state(teacher)),
+        R_CUP_TAPE => raw(h.cup_tape(number(req, 0)?, number(req, 1)?)?),
+        R_CLASS => json(h.class()),
+        R_PUPIL => json(h.pupil_code(number(req, 0)?)?),
+        R_REMOVE => { h.remove(number(req, 0)?); json("{}") },
+        R_CUP_START => { h.start_cup(body<dohyo.hall.CupIn>(req)?)?; json("{}") },
+        R_CUP_NEXT => { h.cup.reveal(); json(h.cup_state(true)) },
+        R_CUP_STOP => { h.stop_cup(); json("{}") },
+        _ => refuse(404, "Нет такой страницы."),
+    }
+}
+
+pub struct Options { port: u16 = 8080, dir: str = "dohyo-data", quiet: bool = false }
+
+const CSV_HEAD: str = "\u{feff}время;класс;имя;вид;задание;результат;счёт;секунд боя;передача;строк кода\n"
+
+fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close(move fd) ?? ()
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text)[..])?
+}
+
+/// Раз в несколько тактов: время, журнал, сохранение и очередная порция боёв круга.
+fn turn(mut h: dohyo.hall.Hall, dir: str, now_ms: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    h.now = std.sys.Clock.wall().ns / 1000000
+    h.clock = std.time.format_civil(std.time.local(std.sys.Clock.wall()) ?? std.time.utc(std.sys.Clock.wall()), "%Y-%m-%d %H:%M:%S")
+    if h.journal.len() > 0 {
+        let lines = std.mem.take(mut h.journal)
+        let text = ""
+        for l in lines { text.push(l) }
+        append("$dir/журнал.csv", text) ?? ()
+    }
+    if h.dirty && now_ms % 2000 < 250 {
+        try { std.sys.Fs.write_atomic("$dir/зал.json", std.bytes.of_str(h.save())[..])?; h.dirty = false } catch { _ => {} }
+    }
+    if h.cup.stage is .Circle {
+        let pairs = h.cup.batch(60)
+        let c = h.cup
+        let scores = std.tasks.par_map_dynamic(pairs[..], 1, { p => dohyo.sim.series(c.entrants[p.0].fighter, c.entrants[p.1].fighter, c.pair_seed(p.0, p.1)) })
+        h.cup.take(pairs, scores)
+    }
+}
+
+/// Готовит папку, поднимает сохранённый зал и печатает адреса.
+pub fn open(o: Options) -> dohyo.hall.Hall needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(o.dir)?
+    let log = "${o.dir}/журнал.csv"
+    if !std.sys.Fs.exists(log)? { std.sys.Fs.write_atomic(log, std.bytes.of_str(CSV_HEAD)[..])? }
+    let seed = std.sys.Clock.wall().ns.to_u64() ^ std.sys.Clock.now()
+    let h = dohyo.hall.Hall.new(seed)
+    let file = "${o.dir}/зал.json"
+    if std.sys.Fs.exists(file)? {
+        try { h.restore(std.sys.Fs.read_text(file)?)? } catch {
+            _ => {
+                std.sys.Fs.rename(file, "$file.не-прочитан")?
+                std.sys.Stdio.eprintln("Файл зала не прочитался. Он сохранён как зал.json.не-прочитан, начинаем с чистого листа.")
+            },
+        }
+    }
+    let addrs = std.sys.Net.local_addrs() ?? []
+    // сначала домашние и школьные сети; локальный адрес и VPN ученикам ни к чему
+    for turn in 0..2u64 {
+        for a in addrs {
+            let oct = a.octets()
+            let near = oct[0] == 192 && oct[1] == 168
+            let hidden = oct[0] == 127 || (oct[0] == 169 && oct[1] == 254) || (oct[0] == 100 && oct[1] >= 64 && oct[1] < 128)
+            if !hidden && near == (turn == 0) { h.addresses.push("http://${a.text()}:${o.port}") }
+        }
+    }
+    if h.addresses.len() == 0 { h.addresses.push("http://localhost:${o.port}") }
+    std.sys.Stdio.write_out("\nДохё — турнир роботов-сумоистов\n\n")?
+    std.sys.Stdio.write_out("  Ученикам:  ${h.addresses[0]}\n")?
+    for i in 1..h.addresses.len() { std.sys.Stdio.write_out("             ${h.addresses[i]}\n")? }
+    std.sys.Stdio.write_out("  Учителю:   http://localhost:${o.port}/teacher#${h.pin}\n")?
+    std.sys.Stdio.write_out("  Экран:     http://localhost:${o.port}/screen#${h.pin}\n\n")?
+    std.sys.Stdio.write_out("Код учителя ${h.pin}. Данные лежат в папке ${o.dir}. Остановить: Ctrl-C.\n")?
+    h
+}
+
+/// Работает до Ctrl-C, на выходе сохраняет зал.
+pub fn run(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, o: Options) needs { std.sys.Host, std.tasks.Tasks, http.App } fails { std.sys.IoError, http.RouteConflict } {
+    let dir = o.dir.clone()
+    let listener = http.listen_on(http.ANY_ADDR, o.port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(250), drain_ms: 500 }, { now =>
+        std.sync.Shared.with_mutex(hall, { mut h => turn(mut h, dir, now) })
+        .Continue
+    })?
+    std.sync.Shared.with_mutex(hall, { mut h => h.dirty = true; turn(mut h, dir, 0) })
+}

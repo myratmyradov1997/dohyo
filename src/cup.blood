@@ -1,0 +1,231 @@
+/// Турнир: круг «каждый с каждым», потом плей-офф, который открывают бой за боем.
+namespace dohyo.hall
+
+pub struct Entrant { id: u64, name: str, robot: str, fighter: dohyo.sim.Fighter }
+
+@derive(Copy)
+pub struct Row { points: u64 = 0, wins: u64 = 0, draws: u64 = 0, losses: u64 = 0, taken: u64 = 0, given: u64 = 0 }
+
+/// Серия плей-офф: индексы участников, счёт по раундам и кто прошёл дальше.
+pub struct Duel { title: str, a: u64, b: u64, seed: u64, rounds: Vec<dohyo.sim.Outcome> = [], won_a: u64 = 0, won_b: u64 = 0, winner: u64 = 0, by_place: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Idle, Circle, Playoff, Over }
+
+pub fn Stage.code(s: Stage) -> str { match s { .Idle => "idle", .Circle => "circle", .Playoff => "playoff", .Over => "over" } }
+
+pub struct Cup {
+    stage: Stage = .Idle
+    group: str = ""
+    entrants: Vec<Entrant> = []
+    rows: Vec<Row> = []
+    pairs: Vec<(u64, u64)> = []
+    done: u64 = 0
+    last: Vec<(u64, u64, u64)> = []
+    /// Места после круга: индексы участников от первого к последнему.
+    order: Vec<u64> = []
+    duels: Vec<Duel> = []
+    /// Сколько боёв плей-офф уже открыто зрителям.
+    shown: u64 = 0
+    seed: u64 = 1
+    version: u64 = 0
+}
+
+/// Расписание круга: пары идут турами, чтобы таблица заполнялась равномерно.
+fn schedule(n: u64) -> Vec<(u64, u64)> {
+    let pairs: Vec<(u64, u64)> = []
+    if n < 2 { return pairs }
+    let m = if n % 2 == 0 { n } else { n + 1 }
+    for tour in 0..m - 1 {
+        for i in 0..m / 2 {
+            let a = if i == 0 { 0 } else { (tour + i - 1) % (m - 1) + 1 }
+            let b = (tour + m - 2 - i) % (m - 1) + 1
+            if a < n && b < n && a != b { pairs.push((a, b)) }
+        }
+    }
+    pairs
+}
+
+pub fn Cup.start(mut c: Cup, move entrants: Vec<Entrant>, group: str, seed: u64) {
+    let n = entrants.len()
+    let version = c.version + 1
+    c = Cup { stage: .Circle, group: group.clone(), entrants, pairs: schedule(n), seed, version }
+    for _ in 0..n { c.rows.push(Row {}) }
+    c.rank()
+    if n < 2 { c.stage = .Idle }
+}
+
+/// Сколько пар считать за один шаг: круг длится не меньше `steps` шагов, чтобы за таблицей было интересно следить.
+pub fn Cup.batch(c: Cup, steps: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let size = c.pairs.len() / steps + 1
+    for i in c.done..std.num.min(c.done + size, c.pairs.len()) { out.push(c.pairs[i]) }
+    out
+}
+
+pub fn Cup.pair_seed(c: Cup, a: u64, b: u64) -> u64 { c.seed * 1000 + a * 61 + b * 7 }
+
+/// Записывает результаты посчитанных пар и двигает турнир дальше.
+pub fn Cup.take(mut c: Cup, pairs: Vec<(u64, u64)>, scores: Vec<dohyo.sim.Score>) {
+    c.last = []
+    for k in 0..pairs.len() {
+        let (a, b) = pairs[k]
+        let s = scores[k]
+        let ra = c.rows[a]
+        let rb = c.rows[b]
+        ra.taken += s.a; ra.given += s.b
+        rb.taken += s.b; rb.given += s.a
+        match s.winner() {
+            1 => { ra.points += 2; ra.wins += 1; rb.losses += 1 },
+            2 => { rb.points += 2; rb.wins += 1; ra.losses += 1 },
+            _ => { ra.points += 1; rb.points += 1; ra.draws += 1; rb.draws += 1 },
+        }
+        c.rows[a] = ra
+        c.rows[b] = rb
+        c.last.push((a, b, s.winner()))
+        c.done += 1
+    }
+    c.version += 1
+    c.rank()
+    if c.done >= c.pairs.len() { c.stage = .Playoff; c.bracket() }
+}
+
+/// Больше очков, потом разница раундов, потом выигранные раунды.
+fn better(x: Row, y: Row) -> bool {
+    if x.points != y.points { return x.points > y.points }
+    let dx = x.taken.to_i64() - x.given.to_i64()
+    let dy = y.taken.to_i64() - y.given.to_i64()
+    if dx != dy { return dx > dy }
+    x.taken > y.taken
+}
+
+fn Cup.rank(mut c: Cup) {
+    let order: Vec<u64> = []
+    for i in 0..c.rows.len() {
+        let at = order.len()
+        while at > 0 && better(c.rows[i], c.rows[order[at - 1]]) { at -= 1 }
+        order.insert(at, i) ?? ()
+    }
+    c.order = order
+}
+
+/// Серия до трёх побед; если за девять раундов не решилось, проходит тот, кто выше в таблице.
+fn Cup.duel(mut c: Cup, title: str, a: u64, b: u64) -> u64 {
+    let d = Duel { title: title.clone(), a, b, seed: c.seed * 1000 + 500 + c.duels.len() * 13 }
+    for i in 0..9u64 {
+        let o = dohyo.sim.play(c.entrants[a].fighter, c.entrants[b].fighter, d.seed, i)
+        d.rounds.push(o)
+        match o.winner { 1 => d.won_a += 1, 2 => d.won_b += 1, _ => {} }
+        if d.won_a >= 3 || d.won_b >= 3 { break }
+        if i >= 4 && d.won_a != d.won_b { break }
+    }
+    d.by_place = d.won_a == d.won_b
+    d.winner = if d.won_a >= d.won_b { a } else { b }
+    let w = d.winner
+    c.duels.push(d)
+    w
+}
+
+/// Плей-офф считается сразу целиком, а показывается по одному бою.
+fn Cup.bracket(mut c: Cup) {
+    let o = c.order.clone()
+    let four: Vec<u64> = []
+    if o.len() >= 8 {
+        four.push(c.duel("Четвертьфинал", o[0], o[7]))
+        four.push(c.duel("Четвертьфинал", o[3], o[4]))
+        four.push(c.duel("Четвертьфинал", o[1], o[6]))
+        four.push(c.duel("Четвертьфинал", o[2], o[5]))
+    } else if o.len() >= 4 {
+        four = [o[0], o[3], o[1], o[2]]
+    }
+    if four.len() == 4 {
+        // выше в таблице — всегда первый, чтобы «по месту» было честным
+        let (a1, b1) = c.by_rank(four[0], four[1])
+        let (a2, b2) = c.by_rank(four[2], four[3])
+        let w1 = c.duel("Полуфинал", a1, b1)
+        let w2 = c.duel("Полуфинал", a2, b2)
+        let (l1, l2) = c.by_rank(if w1 == a1 { b1 } else { a1 }, if w2 == a2 { b2 } else { a2 })
+        let _ = c.duel("Бой за третье место", l1, l2)
+        let (f1, f2) = c.by_rank(w1, w2)
+        let _ = c.duel("Финал", f1, f2)
+    } else {
+        let _ = c.duel("Финал", o[0], o[1])
+    }
+}
+
+fn Cup.by_rank(c: Cup, x: u64, y: u64) -> (u64, u64) {
+    for i in c.order {
+        if i == x { return (x, y) }
+        if i == y { return (y, x) }
+    }
+    (x, y)
+}
+
+/// Открывает зрителям следующий бой плей-офф.
+pub fn Cup.reveal(mut c: Cup) {
+    if c.stage is .Playoff {
+        if c.shown < c.duels.len() { c.shown += 1 } else { c.stage = .Over }
+        c.version += 1
+    }
+}
+
+/// Призёры: первое, второе и третье места (третье бывает, только если был полуфинал).
+pub fn Cup.podium(c: Cup) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = c.duels.len()
+    if n == 0 { return out }
+    let last = n - 1
+    out.push(c.duels[last].winner)
+    out.push(if c.duels[last].winner == c.duels[last].a { c.duels[last].b } else { c.duels[last].a })
+    if n >= 2 { out.push(c.duels[last - 1].winner) }
+    out
+}
+
+fn bot_entrants(n: u64) -> Vec<Entrant> fails { dohyo.py.Oops } {
+    let out: Vec<Entrant> = []
+    for i in 0..n { out.push(Entrant { id: 1000 + i, name: dohyo.sim.BOTS[i].name.clone(), robot: "", fighter: dohyo.sim.bot_fighter(i)? }) }
+    out
+}
+
+fn run_circle(mut c: Cup) {
+    while c.stage is .Circle {
+        let pairs = c.batch(1000)
+        let scores: Vec<dohyo.sim.Score> = []
+        for p in pairs { scores.push(dohyo.sim.series(c.entrants[p.0].fighter, c.entrants[p.1].fighter, c.pair_seed(p.0, p.1))) }
+        c.take(pairs, scores)
+    }
+}
+
+test "в расписании круга каждая пара встречается один раз" {
+    for n in 2..12u64 {
+        let pairs = schedule(n)
+        assert pairs.len() == n * (n - 1) / 2
+        for i in 0..pairs.len() {
+            for j in 0..i {
+                let same = (pairs[i].0 == pairs[j].0 && pairs[i].1 == pairs[j].1) || (pairs[i].0 == pairs[j].1 && pairs[i].1 == pairs[j].0)
+                assert !same
+            }
+        }
+    }
+}
+
+test "турнир соперников: побеждает кто-то из сильных, сетка полная" {
+    let c = Cup {}
+    c.start(bot_entrants(10)?, "", 3)
+    run_circle(mut c)
+    assert c.duels.len() == 8
+    assert c.podium()[0] >= 7
+    assert c.shown == 0
+    for _ in 0..9 { c.reveal() }
+    assert c.stage is .Over
+}
+
+test "турнир из двух и трёх участников" {
+    for n in 2..4u64 {
+        let c = Cup {}
+        c.start(bot_entrants(n)?, "", 1)
+        run_circle(mut c)
+        assert c.duels.len() == 1
+        assert c.podium().len() == 2
+    }
+}

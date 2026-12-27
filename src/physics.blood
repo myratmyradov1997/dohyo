@@ -1,0 +1,414 @@
+/// Физика ринга: два робота 15×15 см на круге диаметром метр. Единицы — метры, килограммы, секунды.
+namespace dohyo.sim
+
+pub const RING: f64 = 0.50
+/// С этого расстояния от центра начинается белая линия.
+pub const WHITE: f64 = 0.45
+pub const HALF: f64 = 0.075
+
+const MASS: f64 = 1.0
+const INERTIA: f64 = 0.00375
+const GRAVITY: f64 = 9.81
+/// Сцепление шин с рингом и во сколько раз оно падает, когда колесо буксует.
+const GRIP: f64 = 0.9
+const SLIP: f64 = 0.88
+/// Половина расстояния между колёсами и сдвиг оси назад от центра.
+const TRACK: f64 = 0.065
+const AXLE: f64 = -0.01
+/// За сколько секунд мотор примерно догоняет команду.
+const MOTOR_LAG: f64 = 0.045
+pub const STEP: f64 = 0.0025
+const BODY_FRICTION: f64 = 0.2
+
+/// Передача: одни и те же моторы дают либо скорость, либо силу.
+@derive(Copy, Eq, Show)
+pub enum Gear { Fast, Normal, Power }
+
+pub fn Gear.from_index(i: u64) -> Gear { match i { 0 => .Fast, 2 => .Power, _ => .Normal } }
+pub fn Gear.index(g: Gear) -> u64 { match g { .Fast => 0, .Normal => 1, .Power => 2 } }
+
+/// Скорость без нагрузки, м/с.
+pub fn Gear.top_speed(g: Gear) -> f64 { match g { .Fast => 1.05, .Normal => 0.78, .Power => 0.55 } }
+/// Тяга одного колеса, когда робот упёрся, Н.
+pub fn Gear.push_force(g: Gear) -> f64 { match g { .Fast => 3.6, .Normal => 4.0, .Power => 5.6 } }
+
+@derive(Copy)
+pub struct Body {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    a: f64 = 0.0
+    vx: f64 = 0.0
+    vy: f64 = 0.0
+    w: f64 = 0.0
+    // команда моторам и то, что они успели набрать, от -1 до 1
+    want_l: f64 = 0.0
+    want_r: f64 = 0.0
+    now_l: f64 = 0.0
+    now_r: f64 = 0.0
+    // моторы никогда не бывают совсем одинаковыми
+    gain_l: f64 = 1.0
+    gain_r: f64 = 1.0
+    /// Шины тоже немного разные.
+    grip: f64 = 1.0
+    gear: Gear = .Normal
+    /// Какая доля веса давит на колёса: поддетый ножом теряет сцепление.
+    load: f64 = 1.0
+    touch: bool = false
+    /// Доля веса при встрече лоб в лоб: кто был быстрее в миг удара, тот подлез ножом под другого.
+    edge: f64 = 1.0
+    /// Сколько секунд прошло с прошлого касания.
+    apart: f64 = 1.0
+    /// Куб для тренировок: без колёс, просто трётся о ринг.
+    cube: bool = false
+}
+
+pub fn Body.radius(b: Body) -> f64 { std.f64.hypot(b.x, b.y) }
+
+/// Скорость вдоль корпуса, м/с.
+pub fn Body.forward_speed(b: Body) -> f64 {
+    let (s, c) = std.f64.sin_cos(b.a)
+    b.vx * c + b.vy * s
+}
+
+fn clamp(x: f64, lo: f64, hi: f64) -> f64 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+/// Силы от колёс за один шаг.
+fn Body.drive(mut b: Body) {
+    let (s, c) = std.f64.sin_cos(b.a)
+    if b.cube {
+        b.slide()
+        return
+    }
+    let k = STEP / MOTOR_LAG
+    b.now_l += (b.want_l * b.gain_l - b.now_l) * k
+    b.now_r += (b.want_r * b.gain_r - b.now_r) * k
+    let fx = 0.0
+    let fy = 0.0
+    let torque = 0.0
+    let top = b.gear.top_speed()
+    let force = b.gear.push_force()
+    for side in 0..2 {
+        let oy = if side == 0 { TRACK } else { -TRACK }
+        let u = if side == 0 { b.now_l } else { b.now_r }
+        let rx = c * AXLE - s * oy
+        let ry = s * AXLE + c * oy
+        // колесо за краем ринга висит в воздухе
+        if std.f64.hypot(b.x + rx, b.y + ry) > RING { continue }
+        let px = b.vx - b.w * ry
+        let py = b.vy + b.w * rx
+        let along = px * c + py * s
+        let across = py * c - px * s
+        let hard = force * (u - along / top)
+        let firm = GRIP * MASS * GRAVITY * b.load * b.grip * 0.5
+        // мотор сильнее шин — колесо срывается и держит хуже
+        let most = if hard.abs() > firm { firm * SLIP } else { firm }
+        let pull = clamp(hard, -most, most)
+        let left = (most * most - pull * pull)
+        let hold = if left > 0.0 { left.sqrt() } else { 0.0 }
+        let drag = clamp(-across * MASS * 0.4 / STEP, -hold, hold)
+        let gx = c * pull - s * drag
+        let gy = s * pull + c * drag
+        fx += gx
+        fy += gy
+        torque += rx * gy - ry * gx
+    }
+    b.vx += fx / MASS * STEP
+    b.vy += fy / MASS * STEP
+    b.w += torque / INERTIA * STEP
+}
+
+/// Куб просто тормозит трением.
+fn Body.slide(mut b: Body) {
+    let v = std.f64.hypot(b.vx, b.vy)
+    let cut = 0.45 * GRAVITY * STEP
+    let keep = if v <= cut { 0.0 } else { (v - cut) / v }
+    b.vx *= keep
+    b.vy *= keep
+    let spin = 0.45 * GRAVITY * MASS * 0.057 / INERTIA * STEP
+    b.w = if b.w.abs() <= spin { 0.0 } else if b.w > 0.0 { b.w - spin } else { b.w + spin }
+}
+
+@derive(Copy)
+struct Contact { x: f64 = 0.0, y: f64 = 0.0, depth: f64 = 0.0, push: f64 = 0.0, rub: f64 = 0.0 }
+
+/// Соприкосновение двух корпусов: нормаль от первого ко второму и одна-две точки.
+@derive(Copy)
+struct Touch { nx: f64 = 0.0, ny: f64 = 0.0, count: u64 = 0, p: Contact = Contact {}, q: Contact = Contact {} }
+
+/// На сколько проекции квадратов на ось (ax, ay) перекрываются.
+fn overlap(a: Body, b: Body, ax: f64, ay: f64) -> f64 {
+    let (sa, ca) = std.f64.sin_cos(a.a)
+    let (sb, cb) = std.f64.sin_cos(b.a)
+    let ra = HALF * ((ca * ax + sa * ay).abs() + (ca * ay - sa * ax).abs())
+    let rb = HALF * ((cb * ax + sb * ay).abs() + (cb * ay - sb * ax).abs())
+    ra + rb - ((b.x - a.x) * ax + (b.y - a.y) * ay).abs()
+}
+
+fn collide(a: Body, b: Body) -> Touch {
+    let none = Touch {}
+    if std.f64.hypot(b.x - a.x, b.y - a.y) > HALF * 2.9 { return none }
+    let best = 1.0
+    let nx = 1.0
+    let ny = 0.0
+    let owner_a = true
+    for i in 0..4 {
+        let body = if i < 2 { a } else { b }
+        let (s, c) = std.f64.sin_cos(body.a)
+        let ax = if i % 2 == 0 { c } else { -s }
+        let ay = if i % 2 == 0 { s } else { c }
+        let o = overlap(a, b, ax, ay)
+        if o <= 0.0 { return none }
+        if o < best - 0.0001 {
+            best = o
+            nx = ax
+            ny = ay
+            owner_a = i < 2
+        }
+    }
+    if (b.x - a.x) * nx + (b.y - a.y) * ny < 0.0 { nx = -nx; ny = -ny }
+    // грань-опора принадлежит тому, чья ось победила; у второго берём ближайшую к ней грань
+    let base = if owner_a { a } else { b }
+    let other = if owner_a { b } else { a }
+    let fx = if owner_a { nx } else { -nx }
+    let fy = if owner_a { ny } else { -ny }
+    let (so, co) = std.f64.sin_cos(other.a)
+    // ось второго корпуса, сильнее всего направленная навстречу
+    let d0 = co * fx + so * fy
+    let d1 = -so * fx + co * fy
+    let (ex, ey) = if d0.abs() > d1.abs() {
+        if d0 > 0.0 { (-co, -so) } else { (co, so) }
+    } else {
+        if d1 > 0.0 { (so, -co) } else { (-so, co) }
+    }
+    let tx = -ey
+    let ty = ex
+    let mx = other.x + ex * HALF
+    let my = other.y + ey * HALF
+    let x1 = mx + tx * HALF
+    let y1 = my + ty * HALF
+    let x2 = mx - tx * HALF
+    let y2 = my - ty * HALF
+    // обрезаем отрезок по бокам грани-опоры
+    let sx = -fy
+    let sy = fx
+    let s1 = (x1 - base.x) * sx + (y1 - base.y) * sy
+    let s2 = (x2 - base.x) * sx + (y2 - base.y) * sy
+    let out = Touch { nx, ny }
+    let span = s2 - s1
+    for i in 0..2 {
+        let t = if i == 0 { 0.0 } else { 1.0 }
+        if span.abs() > 0.000001 {
+            let here = s1 + span * t
+            if here > HALF { t = (HALF - s1) / span }
+            if here < -HALF { t = (-HALF - s1) / span }
+        }
+        if t < -0.001 || t > 1.001 { continue }
+        let px = x1 + (x2 - x1) * t
+        let py = y1 + (y2 - y1) * t
+        let depth = HALF - ((px - base.x) * fx + (py - base.y) * fy)
+        if depth < -0.0005 { continue }
+        if out.count == 0 { out.p = Contact { x: px, y: py, depth } } else { out.q = Contact { x: px, y: py, depth } }
+        out.count += 1
+    }
+    out
+}
+
+fn solve_point(mut a: Body, mut b: Body, t: Touch, mut c: Contact) {
+    let ax = c.x - a.x
+    let ay = c.y - a.y
+    let bx = c.x - b.x
+    let by = c.y - b.y
+    let inv_m = 2.0 / MASS
+    // по нормали
+    let ran = ax * t.ny - ay * t.nx
+    let rbn = bx * t.ny - by * t.nx
+    let kn = inv_m + (ran * ran + rbn * rbn) / INERTIA
+    let dvx = b.vx - b.w * by - a.vx + a.w * ay
+    let dvy = b.vy + b.w * bx - a.vy - a.w * ax
+    let bias = clamp((c.depth - 0.0005) * 0.15 / STEP, 0.0, 0.25)
+    let want = c.push + (bias - (dvx * t.nx + dvy * t.ny)) / kn
+    let push = if want > 0.0 { want } else { 0.0 }
+    let dp = push - c.push
+    c.push = push
+    kick(mut a, -t.nx * dp, -t.ny * dp, ax, ay)
+    kick(mut b, t.nx * dp, t.ny * dp, bx, by)
+    // трение корпусов
+    let gx = -t.ny
+    let gy = t.nx
+    let rat = ax * gy - ay * gx
+    let rbt = bx * gy - by * gx
+    let kt = inv_m + (rat * rat + rbt * rbt) / INERTIA
+    let ux = b.vx - b.w * by - a.vx + a.w * ay
+    let uy = b.vy + b.w * bx - a.vy - a.w * ax
+    let most = BODY_FRICTION * c.push
+    let rub = clamp(c.rub - (ux * gx + uy * gy) / kt, -most, most)
+    let dr = rub - c.rub
+    c.rub = rub
+    kick(mut a, -gx * dr, -gy * dr, ax, ay)
+    kick(mut b, gx * dr, gy * dr, bx, by)
+}
+
+fn kick(mut b: Body, jx: f64, jy: f64, rx: f64, ry: f64) {
+    b.vx += jx / MASS
+    b.vy += jy / MASS
+    b.w += (rx * jy - ry * jx) / INERTIA
+}
+
+/// Касается ли корпус соперника передней гранью, где у него нож.
+fn blade(b: Body, nx: f64, ny: f64) -> bool {
+    if b.cube { return false }
+    let (s, c) = std.f64.sin_cos(b.a)
+    c * nx + s * ny > 0.85 && b.now_l + b.now_r > 0.1
+}
+
+/// В миг удара решается, чей нож окажется снизу.
+fn meet(mut a: Body, mut b: Body, t: Touch) {
+    if t.count == 0 {
+        a.apart += STEP
+        b.apart += STEP
+        return
+    }
+    if a.apart > 0.12 {
+        let va = (a.vx * t.nx + a.vy * t.ny) * a.grip
+        let vb = -(b.vx * t.nx + b.vy * t.ny) * b.grip
+        let gain = clamp((va - vb).abs() * 0.15 + 0.1, 0.0, 0.2)
+        a.edge = if va > vb { 1.0 + gain } else { 1.0 - gain }
+        b.edge = if va > vb { 1.0 - gain } else { 1.0 + gain }
+    }
+    a.apart = 0.0
+    b.apart = 0.0
+}
+
+/// Один шаг мира. Если второго робота нет, `alone` — true.
+pub fn step(mut a: Body, mut b: Body, alone: bool) {
+    a.drive()
+    if !alone {
+        b.drive()
+        let t = collide(a, b)
+        a.touch = t.count > 0
+        b.touch = t.count > 0
+        meet(mut a, mut b, t)
+        let load_a: f64 = 1.0
+        let load_b: f64 = 1.0
+        if t.count > 0 {
+            for _ in 0..8 {
+                solve_point(mut a, mut b, t, mut t.p)
+                if t.count > 1 { solve_point(mut a, mut b, t, mut t.q) }
+            }
+            // под бок или корму нож подлезает целиком, а лоб в лоб — только у того, кто ударил быстрее
+            let ka = blade(a, t.nx, t.ny)
+            let kb = blade(b, -t.nx, -t.ny)
+            if ka && !kb { load_a = 1.3; load_b = 0.5 }
+            if kb && !ka { load_b = 1.3; load_a = 0.5 }
+            if ka && kb { load_a = a.edge; load_b = b.edge }
+        }
+        a.load += (load_a - a.load) * 0.05
+        b.load += (load_b - b.load) * 0.05
+        b.x += b.vx * STEP
+        b.y += b.vy * STEP
+        b.a += b.w * STEP
+    }
+    a.x += a.vx * STEP
+    a.y += a.vy * STEP
+    a.a += a.w * STEP
+}
+
+/// Где на луче из (ox, oy) в сторону `angle` стоит корпус `b`, м; None — луч мимо.
+fn ray(b: Body, ox: f64, oy: f64, angle: f64) -> Option<f64> {
+    let (sb, cb) = std.f64.sin_cos(b.a)
+    let (sd, cd) = std.f64.sin_cos(angle)
+    let rx = ox - b.x
+    let ry = oy - b.y
+    let px = rx * cb + ry * sb
+    let py = ry * cb - rx * sb
+    let dx = cd * cb + sd * sb
+    let dy = sd * cb - cd * sb
+    let near = -1.0
+    let far = 1000.0
+    for i in 0..2 {
+        let p = if i == 0 { px } else { py }
+        let d = if i == 0 { dx } else { dy }
+        if d.abs() < 0.0000001 {
+            if p.abs() > HALF { return .None }
+            continue
+        }
+        let t1 = (-HALF - p) / d
+        let t2 = (HALF - p) / d
+        near = std.f64.max(near, std.f64.min(t1, t2))
+        far = std.f64.min(far, std.f64.max(t1, t2))
+    }
+    if near > far || far < 0.0 { return .None }
+    .Some(std.f64.max(near, 0.0))
+}
+
+/// Дальше этого датчик никого не видит.
+const SIGHT: f64 = 0.8
+
+/// Показание датчика расстояния в сантиметрах; 100 — никого не видно.
+/// Датчик стоит в точке (fx, fy) корпуса и смотрит под углом `turn` узким конусом.
+pub fn see(me: Body, foe: Body, fx: f64, fy: f64, turn: f64) -> f64 {
+    let (s, c) = std.f64.sin_cos(me.a)
+    let ox = me.x + c * fx - s * fy
+    let oy = me.y + s * fx + c * fy
+    let best = 10.0
+    for i in 0..5 {
+        let off = (i.to_f64() - 2.0) * 0.07
+        if ray(foe, ox, oy, me.a + turn + off) is .Some(d) { if d < best { best = d } }
+    }
+    if best > SIGHT { 100.0 } else { best * 100.0 }
+}
+
+/// Видит ли датчик линии в точке (fx, fy) корпуса белое.
+pub fn on_line(me: Body, fx: f64, fy: f64) -> bool {
+    let (s, c) = std.f64.sin_cos(me.a)
+    std.f64.hypot(me.x + c * fx - s * fy, me.y + s * fx + c * fy) >= WHITE
+}
+
+fn run_for(mut a: Body, mut b: Body, alone: bool, seconds: f64) {
+    let n = (seconds / STEP).to_u64()
+    for _ in 0..n { step(mut a, mut b, alone) }
+}
+
+test "робот разгоняется до паспортной скорости и тормозит" {
+    let a = Body { want_l: 1.0, want_r: 1.0 }
+    let b = Body {}
+    run_for(mut a, mut b, true, 0.4)
+    assert a.forward_speed() > 0.6 && a.forward_speed() < 0.79
+    assert a.y.abs() < 0.001
+    a.x = 0.0
+    a.want_l = 0.0
+    a.want_r = 0.0
+    run_for(mut a, mut b, true, 0.5)
+    assert a.forward_speed().abs() < 0.05
+}
+
+test "поворот на месте не сдвигает робота далеко" {
+    let a = Body { want_l: -0.6, want_r: 0.6 }
+    let b = Body {}
+    run_for(mut a, mut b, true, 1.0)
+    assert a.a > 3.0 && a.radius() < 0.03
+}
+
+test "лоб в лоб сильная передача медленно двигает быструю" {
+    let a = Body { x: -0.1, want_l: 1.0, want_r: 1.0, gear: .Power }
+    let b = Body { x: 0.1, a: std.f64.PI, want_l: 1.0, want_r: 1.0, gear: .Fast }
+    run_for(mut a, mut b, false, 1.0)
+    assert b.x > 0.03 && a.x > -0.11
+    assert (b.x - a.x) > 0.145
+}
+
+test "удар в бок сильнее, чем лоб в лоб" {
+    let a = Body { x: -0.2, want_l: 1.0, want_r: 1.0 }
+    let b = Body { x: 0.0, a: std.f64.PI / 2.0, gear: .Power }
+    run_for(mut a, mut b, false, 0.9)
+    assert b.x > 0.2
+}
+
+test "датчик видит соперника впереди и не видит сзади" {
+    let me = Body {}
+    let foe = Body { x: 0.375 }
+    let d = see(me, foe, HALF, 0.0, 0.0)
+    assert (d - 22.5).abs() < 0.2
+    assert see(me, Body { x: -0.375 }, HALF, 0.0, 0.0) == 100.0
+    assert on_line(Body { x: 0.4 }, 0.065, 0.06) && !on_line(Body {}, 0.065, 0.06)
+}

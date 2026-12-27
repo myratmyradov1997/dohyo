@@ -1,0 +1,551 @@
+/// Зал: ученики, их программы и успехи, допуск к соперникам и турнир. Всё состояние сервера.
+namespace dohyo.hall
+
+@derive(std.Json)
+pub struct Slot { key: str, code: str, gear: u64 = 1 }
+
+@derive(std.Json)
+pub struct Player {
+    id: u64
+    name: str
+    group: str = ""
+    token: str
+    /// Четыре цифры, чтобы продолжить с другого компьютера.
+    pass: str
+    /// По миссиям и соперникам: 0 — не пробовал, 1 — пробовал, 2 — пройдено.
+    missions: Vec<u64> = []
+    mission_tries: Vec<u64> = []
+    ladder: Vec<u64> = []
+    ladder_tries: Vec<u64> = []
+    slots: Vec<Slot> = []
+    /// Неудачи подряд на одном и том же задании: по ним учитель видит, кто застрял.
+    streak: u64 = 0
+    streak_key: str = ""
+    seen: i64 = 0
+    robot: str = ""
+    sent: str = ""
+    sent_gear: u64 = 1
+}
+
+@derive(std.Json)
+pub struct Saved { pin: str, next_id: u64, players: Vec<Player> }
+
+pub struct Hall {
+    pin: str
+    next_id: u64 = 1
+    players: Vec<Player> = []
+    cup: Cup = Cup {}
+    rng: std.rand.Rng
+    dirty: bool = false
+    /// Строки журнала попыток, ещё не записанные в файл.
+    journal: Vec<str> = []
+    /// Время для журнала: сервер обновляет его раз в секунду.
+    clock: str = ""
+    now: i64 = 0
+    addresses: Vec<str> = []
+}
+
+pub const NAME_MAX: u64 = 24
+
+pub fn Hall.new(seed: u64) -> Hall {
+    let h = Hall { pin: "", rng: std.rand.seeded(seed) }
+    h.pin = h.digits()
+    h
+}
+
+fn Hall.digits(mut h: Hall) -> str { "${h.rng.below(9000) + 1000}" }
+
+fn Hall.token(mut h: Hall) -> str {
+    let abc = "abcdefghijkmnpqrstuvwxyz23456789"
+    let out = ""
+    for _ in 0..20 {
+        let i = h.rng.below(32)
+        out.push(abc[i..i + 1])
+    }
+    out
+}
+
+pub fn Hall.restore(mut h: Hall, text: str) fails { std.json.Bad } {
+    let s = std.json.decode<Saved>(text)?
+    h.pin = s.pin.clone()
+    h.next_id = s.next_id
+    h.players = s.players.clone()
+    for i in 0..h.players.len() { h.players[i].pad() }
+}
+
+pub fn Hall.save(h: Hall) -> str {
+    std.json.encode(Saved { pin: h.pin.clone(), next_id: h.next_id, players: h.players.clone() })
+}
+
+/// Списки успехов всегда нужной длины, даже если файл записан старой версией.
+fn Player.pad(mut p: Player) {
+    while p.missions.len() < dohyo.sim.MISSIONS.len() { p.missions.push(0) }
+    while p.mission_tries.len() < dohyo.sim.MISSIONS.len() { p.mission_tries.push(0) }
+    while p.ladder.len() < dohyo.sim.BOTS.len() { p.ladder.push(0) }
+    while p.ladder_tries.len() < dohyo.sim.BOTS.len() { p.ladder_tries.push(0) }
+}
+
+/// Имя без лишних пробелов и служебных знаков: оно попадёт на экран, в грамоту и в таблицу Excel.
+pub fn tidy(text: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    let gap = false
+    for c in text.chars() {
+        if std.text.is_whitespace(c) { gap = out.len() > 0; continue }
+        let ok = std.text.is_alphanumeric(c) || ((c == '-' || c == '.' || c == '!' || c == '№' || c == '_') && out.len() > 0)
+        if !ok { continue }
+        if count >= NAME_MAX { break }
+        if gap { out.push(" "); gap = false; count += 1 }
+        out.push_char(c)
+        count += 1
+    }
+    out
+}
+
+fn same(a: str, b: str) -> bool { a.lower() == b.lower() }
+
+fn Hall.index_of(h: Hall, token: str) -> Option<u64> {
+    if token.len() == 0 { return .None }
+    for i in 0..h.players.len() { if h.players[i].token == token { return .Some(i) } }
+    .None
+}
+
+fn Hall.index_by_id(h: Hall, id: u64) -> Option<u64> {
+    for i in 0..h.players.len() { if h.players[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Player.slot(p: Player, key: str) -> Option<u64> {
+    for i in 0..p.slots.len() { if p.slots[i].key == key { return .Some(i) } }
+    .None
+}
+
+fn Player.keep(mut p: Player, key: str, code: str, gear: u64) {
+    if p.slot(key) is .Some(i) {
+        p.slots[i].code = code.clone()
+        p.slots[i].gear = gear
+    } else {
+        p.slots.push(Slot { key: key.clone(), code: code.clone(), gear })
+    }
+}
+
+/// Сколько соперников подряд побеждено с начала лестницы.
+pub fn Player.rank(p: Player) -> u64 {
+    let n: u64 = 0
+    for x in p.ladder { if x == 2 { n += 1 } else { break } }
+    n
+}
+
+// ---- вход ----
+
+@derive(std.Json)
+pub struct JoinIn { name: str, group: str = "", pass: str = "" }
+
+@derive(std.Json)
+pub struct Me {
+    id: u64, name: str, group: str, token: str, pass: str
+    missions: Vec<u64>, ladder: Vec<u64>, rank: u64, robot: str, sent: bool, sent_gear: u64
+    slots: Vec<Slot>
+}
+
+fn Player.me(p: Player, slots: bool) -> Me {
+    Me {
+        id: p.id, name: p.name.clone(), group: p.group.clone(), token: p.token.clone(), pass: p.pass.clone(),
+        missions: p.missions.clone(), ladder: p.ladder.clone(), rank: p.rank(), robot: p.robot.clone(),
+        sent: p.sent.len() > 0, sent_gear: p.sent_gear, slots: if slots { p.slots.clone() } else { [] }
+    }
+}
+
+/// Отказ, который увидит человек.
+pub struct No { status: u16 = 400, why: str }
+
+fn no(status: u16, why: str) -> No { No { status, why: why.clone() } }
+
+pub fn Hall.join(mut h: Hall, q: JoinIn) -> Me fails { No } {
+    let name = tidy(q.name)
+    let group = tidy(q.group)
+    if name.len() == 0 { fail no(400, "Напиши имя: буквы или цифры.") }
+    for i in 0..h.players.len() {
+        if same(h.players[i].name, name) && same(h.players[i].group, group) {
+            if q.pass.len() == 0 { fail no(409, "Такое имя уже есть. Если это ты — введи свой код, если нет — добавь первую букву фамилии.") }
+            if q.pass != h.players[i].pass { fail no(403, "Код не подходит. Его можно узнать у учителя.") }
+            return h.players[i].me(true)
+        }
+    }
+    if h.players.len() >= 400 { fail no(400, "Слишком много участников.") }
+    let p = Player { id: h.next_id, name, group, token: h.token(), pass: h.digits(), seen: h.now }
+    p.pad()
+    h.next_id += 1
+    let me = p.me(true)
+    h.players.push(p)
+    h.dirty = true
+    me
+}
+
+pub fn Hall.me(mut h: Hall, token: str) -> Me fails { No } {
+    let i = h.index_of(token) ?? fail no(401, "Нужно войти.")
+    h.players[i].seen = h.now
+    h.players[i].me(true)
+}
+
+// ---- проверка кода, миссии, бои ----
+
+@derive(std.Json)
+pub struct RunIn { code: str, gear: u64 = 1, foe: str = "", round: u64 = 0, robot: str = "" }
+
+@derive(std.Json)
+struct Broken { ok: bool, error: dohyo.py.Oops }
+
+@derive(std.Json)
+struct Passed { ok: bool }
+
+pub fn check(q: RunIn) -> str {
+    try {
+        let _ = dohyo.py.compile(q.code)?
+        std.json.encode(Passed { ok: true })
+    } catch {
+        dohyo.py.Oops { line, col, msg } => std.json.encode(Broken { ok: false, error: dohyo.py.Oops { line, col, msg } }),
+    }
+}
+
+fn gear_name(g: u64) -> str { match g { 0 => "быстрая", 2 => "силовая", _ => "обычная" } }
+
+/// Строка журнала попыток: её потом открывают в Excel.
+fn Hall.note(mut h: Hall, i: u64, kind: str, task: str, result: str, score: str, secs: f64, q: RunIn) {
+    let time = ""
+    std.text.push_f64(mut time, secs, 1)
+    let lines: u64 = 1
+    for i in 0..q.code.len() { if q.code.byte(i) == '\n' { lines += 1 } }
+    let p = h.players[i].clone()
+    h.journal.push("${h.clock};${p.group};${p.name};$kind;$task;$result;$score;${time.replace(".", ",")};${gear_name(q.gear)};$lines\n")
+}
+
+/// Отмечает удачу или неудачу и считает, сколько раз подряд не вышло.
+fn Player.mark(mut p: Player, key: str, won: bool) {
+    if won { p.streak = 0; p.streak_key = ""; return }
+    if p.streak_key == key { p.streak += 1 } else { p.streak = 1; p.streak_key = key.clone() }
+}
+
+fn broken(move e: dohyo.py.Oops) -> str { std.json.encode(Broken { ok: false, error: e }) }
+
+fn splice(head: str, tape: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(head.len() + tape.len() + 16)
+    out.push_str(head[0..head.len() - 1])
+    out.push_str(",\"tape\":")
+    out.push_bytes(tape.view_of())
+    out.push_byte('}')
+    out
+}
+
+fn plain(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+@derive(std.Json)
+struct MissionOut { ok: bool, passed: bool, say: str, variant: u64, variants: u64, me: Me }
+
+pub fn Hall.mission(mut h: Hall, token: str, task: u64, q: RunIn) -> std.bytes.Bytes fails { No } {
+    let i = h.index_of(token) ?? fail no(401, "Нужно войти.")
+    if task >= dohyo.sim.MISSIONS.len() { fail no(404, "Нет такой миссии.") }
+    let key = "m$task"
+    let title = dohyo.sim.MISSIONS[task].title.clone()
+    h.players[i].seen = h.now
+    h.players[i].keep(key, q.code, 1)
+    h.players[i].mission_tries[task] += 1
+    if h.players[i].missions[task] == 0 { h.players[i].missions[task] = 1 }
+    h.dirty = true
+    try {
+        let f = dohyo.sim.Fighter { prog: dohyo.py.compile(q.code)? }
+        let a = dohyo.sim.attempt(task, f, 1)?
+        if a.passed { h.players[i].missions[task] = 2 }
+        h.players[i].mark(key, a.passed)
+        h.note(i, "миссия", "${task + 1}. $title", if a.passed { "выполнено" } else { "нет" }, "", a.time, q)
+        let out = MissionOut { ok: true, passed: a.passed, say: a.say.clone(), variant: a.variant, variants: dohyo.sim.MISSIONS[task].variants, me: h.players[i].me(false) }
+        splice(std.json.encode(out), a.tape)
+    } catch {
+        dohyo.py.Oops { line, col, msg } => {
+            h.players[i].mark(key, false)
+            h.note(i, "миссия", "${task + 1}. $title", "ошибка в коде", "", 0.0, q)
+            plain(broken(dohyo.py.Oops { line, col, msg }))
+        },
+    }
+}
+
+@derive(std.Json)
+struct RoundOut { winner: u64, reason: str, time: f64 }
+
+@derive(std.Json)
+struct FightOut { ok: bool, foe: str, foe_gear: u64, won: bool, a: u64, b: u64, draws: u64, rounds: Vec<RoundOut>, me: Me }
+
+struct Rival { name: str, fighter: dohyo.sim.Fighter, seed: u64, bot: Option<u64> }
+
+/// Соперник по записи `bot:3` или `player:12`.
+fn Hall.rival(h: Hall, i: u64, foe: str) -> Rival fails { No, dohyo.py.Oops } {
+    if foe.starts_with("bot:") {
+        let n = std.num.parse_u64(foe[4..]) ?? fail no(404, "Нет такого соперника.")
+        if n >= dohyo.sim.BOTS.len() { fail no(404, "Нет такого соперника.") }
+        if n > h.players[i].rank() { fail no(403, "Сначала победи предыдущего соперника.") }
+        return Rival { name: dohyo.sim.BOTS[n].name.clone(), fighter: dohyo.sim.bot_fighter(n)?, seed: 1000 + n, bot: .Some(n) }
+    }
+    if foe.starts_with("player:") {
+        let id = std.num.parse_u64(foe[7..]) ?? fail no(404, "Нет такого робота.")
+        let k = h.index_by_id(id) ?? fail no(404, "Нет такого робота.")
+        let p = h.players[k].clone()
+        if p.sent.len() == 0 { fail no(404, "Этот робот ещё не на арене.") }
+        return Rival { name: p.robot.clone(), fighter: dohyo.sim.Fighter { prog: dohyo.py.compile(p.sent)?, gear: dohyo.sim.Gear.from_index(p.sent_gear) }, seed: 5000 + id * 31 + h.players[i].id, bot: .None }
+    }
+    fail no(404, "Нет такого соперника.")
+}
+
+pub fn Hall.fight(mut h: Hall, token: str, q: RunIn) -> std.bytes.Bytes fails { No } {
+    let i = h.index_of(token) ?? fail no(401, "Нужно войти.")
+    h.players[i].seen = h.now
+    h.players[i].keep("robot", q.code, std.num.min(q.gear, 2))
+    h.dirty = true
+    let key = "l${q.foe}"
+    try {
+        let mine = dohyo.sim.Fighter { prog: dohyo.py.compile(q.code)?, gear: dohyo.sim.Gear.from_index(q.gear) }
+        let r = h.rival(i, q.foe)?
+        let score = dohyo.sim.Score {}
+        let rounds: Vec<RoundOut> = []
+        let secs = 0.0
+        for k in 0..dohyo.sim.ROUNDS {
+            let o = dohyo.sim.play(mine, r.fighter, r.seed, k)
+            score.add(o)
+            secs += o.time
+            rounds.push(RoundOut { winner: o.winner, reason: o.reason.code(), time: (o.time * 100.0).round() / 100.0 })
+        }
+        let won = score.winner() == 1
+        if r.bot is .Some(n) {
+            h.players[i].ladder_tries[n] += 1
+            if won { h.players[i].ladder[n] = 2 } else if h.players[i].ladder[n] == 0 { h.players[i].ladder[n] = 1 }
+            h.players[i].mark(key, won)
+        }
+        h.note(i, if r.bot is .Some(_) { "лестница" } else { "вызов" }, r.name, if won { "победа" } else if score.winner() == 2 { "поражение" } else { "ничья" }, "${score.a}:${score.b}", secs, q)
+        let out = FightOut {
+            ok: true, foe: r.name.clone(), foe_gear: r.fighter.gear.index(), won, a: score.a, b: score.b, draws: score.draws, rounds, me: h.players[i].me(false)
+        }
+        splice(std.json.encode(out), dohyo.sim.record_round(mine, r.fighter, r.seed, 0).1)
+    } catch {
+        dohyo.py.Oops { line, col, msg } => {
+            h.players[i].mark(key, false)
+            h.note(i, "бой", q.foe, "ошибка в коде", "", 0.0, q)
+            plain(broken(dohyo.py.Oops { line, col, msg }))
+        },
+        No { status, why } => fail No { status, why },
+    }
+}
+
+/// Запись одного раунда той же серии: бой повторяется один в один, поэтому хранить его незачем.
+pub fn Hall.replay(h: Hall, token: str, q: RunIn) -> std.bytes.Bytes fails { No } {
+    let i = h.index_of(token) ?? fail no(401, "Нужно войти.")
+    try {
+        let mine = dohyo.sim.Fighter { prog: dohyo.py.compile(q.code)?, gear: dohyo.sim.Gear.from_index(q.gear) }
+        let r = h.rival(i, q.foe)?
+        dohyo.sim.record_round(mine, r.fighter, r.seed, std.num.min(q.round, dohyo.sim.ROUNDS - 1)).1
+    } catch {
+        dohyo.py.Oops { line, col, msg } => plain(broken(dohyo.py.Oops { line, col, msg })),
+        No { status, why } => fail No { status, why },
+    }
+}
+
+/// Программу соперника можно прочитать после победы над ним.
+pub fn Hall.bot_code(h: Hall, token: str, n: u64) -> str fails { No } {
+    let i = h.index_of(token) ?? fail no(401, "Нужно войти.")
+    if n >= dohyo.sim.BOTS.len() || h.players[i].ladder[n] != 2 { fail no(403, "Код откроется после победы.") }
+    dohyo.sim.BOTS[n].code.clone()
+}
+
+/// Отправляет робота на арену: с ним можно драться, и он участвует в турнире.
+pub fn Hall.submit(mut h: Hall, token: str, q: RunIn) -> str fails { No } {
+    let i = h.index_of(token) ?? fail no(401, "Нужно войти.")
+    let robot = tidy(q.robot)
+    if robot.len() == 0 { fail no(400, "Дай роботу имя.") }
+    try {
+        let _ = dohyo.py.compile(q.code)?
+    } catch {
+        dohyo.py.Oops { line, col, msg } => return broken(dohyo.py.Oops { line, col, msg }),
+    }
+    h.players[i].seen = h.now
+    h.players[i].keep("robot", q.code, std.num.min(q.gear, 2))
+    h.players[i].robot = robot.clone()
+    h.players[i].sent = q.code.clone()
+    h.players[i].sent_gear = std.num.min(q.gear, 2)
+    h.dirty = true
+    h.note(i, "арена", robot, "отправлен", "", 0.0, q)
+    std.json.encode(h.players[i].me(false))
+}
+
+@derive(std.Json)
+struct Arena { id: u64, name: str, group: str, robot: str, rank: u64, gear: u64 }
+
+pub fn Hall.arena(h: Hall) -> str {
+    let out: Vec<Arena> = []
+    for p in h.players {
+        if p.sent.len() > 0 { out.push(Arena { id: p.id, name: p.name.clone(), group: p.group.clone(), robot: p.robot.clone(), rank: p.rank(), gear: p.sent_gear }) }
+    }
+    std.json.encode(out)
+}
+
+// ---- учитель ----
+
+@derive(std.Json)
+struct Pupil {
+    id: u64, name: str, group: str, pass: str, missions: Vec<u64>, mission_tries: Vec<u64>, ladder: Vec<u64>, ladder_tries: Vec<u64>
+    streak: u64, streak_key: str, idle: i64, robot: str, sent: bool
+}
+
+@derive(std.Json)
+struct ClassOut { players: Vec<Pupil>, addresses: Vec<str> }
+
+pub fn Hall.is_teacher(h: Hall, pin: str) -> bool { pin.len() > 0 && pin == h.pin }
+
+pub fn Hall.class(h: Hall) -> str {
+    let out: Vec<Pupil> = []
+    for p in h.players {
+        out.push(Pupil {
+            id: p.id, name: p.name.clone(), group: p.group.clone(), pass: p.pass.clone(), missions: p.missions.clone(), mission_tries: p.mission_tries.clone(),
+            ladder: p.ladder.clone(), ladder_tries: p.ladder_tries.clone(), streak: p.streak, streak_key: p.streak_key.clone(),
+            idle: (h.now - p.seen) / 1000, robot: p.robot.clone(), sent: p.sent.len() > 0
+        })
+    }
+    std.json.encode(ClassOut { players: out, addresses: h.addresses.clone() })
+}
+
+pub fn Hall.pupil_code(h: Hall, id: u64) -> str fails { No } {
+    let i = h.index_by_id(id) ?? fail no(404, "Нет такого ученика.")
+    std.json.encode(h.players[i].slots)
+}
+
+pub fn Hall.remove(mut h: Hall, id: u64) {
+    if h.index_by_id(id) is .Some(i) {
+        let _ = h.players.remove(i) ?? return
+        h.dirty = true
+    }
+}
+
+@derive(std.Json)
+pub struct CupIn { group: str = "", bots: bool = false }
+
+pub fn Hall.start_cup(mut h: Hall, q: CupIn) fails { No } {
+    let list: Vec<Entrant> = []
+    for p in h.players {
+        if p.sent.len() == 0 || (q.group.len() > 0 && !same(p.group, q.group)) { continue }
+        try {
+            list.push(Entrant { id: p.id, name: p.name.clone(), robot: p.robot.clone(), fighter: dohyo.sim.Fighter { prog: dohyo.py.compile(p.sent)?, gear: dohyo.sim.Gear.from_index(p.sent_gear) } })
+        } catch {
+            _ => {},
+        }
+    }
+    if q.bots {
+        for n in 4..dohyo.sim.BOTS.len() {
+            try { list.push(Entrant { id: 100000 + n, name: "соперник из лестницы", robot: dohyo.sim.BOTS[n].name.clone(), fighter: dohyo.sim.bot_fighter(n)? }) } catch { _ => {} }
+        }
+    }
+    if list.len() < 2 { fail no(400, "Для турнира нужно хотя бы два робота на арене.") }
+    h.cup.start(list, q.group, h.rng.below(100000) + 1)
+}
+
+pub fn Hall.stop_cup(mut h: Hall) {
+    let v = h.cup.version + 1
+    h.cup = Cup { version: v }
+}
+
+@derive(std.Json)
+struct CupRow { id: u64, name: str, robot: str, gear: u64, points: u64, wins: u64, draws: u64, losses: u64, taken: u64, given: u64 }
+
+@derive(std.Json)
+struct CupDuel { title: str, a: u64, b: u64, known: bool, won_a: u64, won_b: u64, winner: u64, by_place: bool, rounds: Vec<RoundOut> }
+
+@derive(std.Json)
+struct CupOut { stage: str, version: u64, group: str, total: u64, done: u64, rows: Vec<CupRow>, order: Vec<u64>, last: Vec<Vec<u64>>, duels: Vec<CupDuel>, planned: u64, podium: Vec<u64> }
+
+/// Состояние турнира. Итог боя, который сейчас идёт на экране, знает только экран учителя.
+pub fn Hall.cup_state(h: Hall, teacher: bool) -> str {
+    let c = h.cup
+    let rows: Vec<CupRow> = []
+    for i in 0..c.entrants.len() {
+        let r = c.rows[i]
+        rows.push(CupRow {
+            id: c.entrants[i].id, name: c.entrants[i].name.clone(), robot: c.entrants[i].robot.clone(), gear: c.entrants[i].fighter.gear.index(),
+            points: r.points, wins: r.wins, draws: r.draws, losses: r.losses, taken: r.taken, given: r.given
+        })
+    }
+    let last: Vec<Vec<u64>> = []
+    for l in c.last { last.push([l.0, l.1, l.2]) }
+    let duels: Vec<CupDuel> = []
+    for i in 0..c.shown {
+        let d = c.duels[i]
+        let known = teacher || c.stage is .Over || i + 1 < c.shown
+        let rounds: Vec<RoundOut> = []
+        if known { for o in d.rounds { rounds.push(RoundOut { winner: o.winner, reason: o.reason.code(), time: (o.time * 100.0).round() / 100.0 }) } }
+        duels.push(CupDuel {
+            title: d.title.clone(), a: d.a, b: d.b, known, won_a: if known { d.won_a } else { 0 }, won_b: if known { d.won_b } else { 0 },
+            winner: if known { d.winner } else { 0 }, by_place: known && d.by_place, rounds
+        })
+    }
+    std.json.encode(CupOut {
+        stage: c.stage.code(), version: c.version, group: c.group.clone(), total: c.pairs.len(), done: c.done, rows, order: c.order.clone(), last,
+        duels, planned: c.duels.len(), podium: if c.stage is .Over { c.podium() } else { [] }
+    })
+}
+
+pub fn Hall.cup_tape(h: Hall, duel: u64, round: u64) -> std.bytes.Bytes fails { No } {
+    let c = h.cup
+    if duel >= c.shown || round >= c.duels[duel].rounds.len() { fail no(404, "Этот бой ещё не начался.") }
+    let d = c.duels[duel]
+    dohyo.sim.record_round(c.entrants[d.a].fighter, c.entrants[d.b].fighter, d.seed, round).1
+}
+
+fn ready_hall() -> Hall { Hall.new(42) }
+
+test "вход: новое имя, занятое имя, возвращение по коду" {
+    let h = ready_hall()
+    let me = h.join(JoinIn { name: "  Аня   К. ", group: "7А" })?
+    assert me.name == "Аня К."
+    assert me.pass.len() == 4
+    let again = try { h.join(JoinIn { name: "аня к.", group: "7а" })?.name } catch { No { why, .. } => why.clone() }
+    assert again.contains("уже есть")
+    assert h.join(JoinIn { name: "Аня К.", group: "7А", pass: me.pass.clone() })?.token == me.token
+    assert h.players.len() == 1
+}
+
+test "имена чистятся от разметки и формул" {
+    assert tidy("<b>=Вася</b>") == "bВасяb"
+    assert tidy("=1+1") == "11"
+    assert tidy("   ") == ""
+}
+
+test "лестница открывается по порядку, код соперника — после победы" {
+    let h = ready_hall()
+    let me = h.join(JoinIn { name: "Тест" })?
+    let code = dohyo.sim.BOTS[8].code.clone()
+    let early = try { let _ = h.fight(me.token, RunIn { code: code.clone(), foe: "bot:1" })?; "пустил" } catch { No { why, .. } => why.clone() }
+    assert early.contains("предыдущего")
+    let locked = try { h.bot_code(me.token, 0)? } catch { No { why, .. } => why.clone() }
+    assert locked.contains("после победы")
+    let out = h.fight(me.token, RunIn { code: code.clone(), foe: "bot:0" })?.to_str()?
+    assert out.contains("\"won\":true")
+    assert h.players[0].rank() == 1
+    assert h.bot_code(me.token, 0)?.contains("stop()")
+}
+
+test "сохранение и восстановление" {
+    let h = ready_hall()
+    let me = h.join(JoinIn { name: "Тест" })?
+    let _ = h.mission(me.token, 0, RunIn { code: "forward(50)\nwait(0.85)\nstop()\n" })?
+    let other = Hall.new(1)
+    other.restore(h.save())?
+    assert other.players[0].missions[0] == 2
+    assert other.pin == h.pin
+}
+
+test "ошибка в коде возвращается со строкой, а не роняет сервер" {
+    let h = ready_hall()
+    let me = h.join(JoinIn { name: "Тест" })?
+    let out = h.mission(me.token, 2, RunIn { code: "while True\n    stop()\n" })?.to_str()?
+    assert out.contains("\"ok\":false") && out.contains("\"line\":1")
+    assert h.players[0].streak == 1
+}

@@ -1,0 +1,9 @@
+/// Собрано tools/pack.py из папки web/. Руками не править.
+namespace dohyo.web
+
+pub struct Page { path: str, kind: str, text: str }
+
+pub const PAGES: [Page; 1] = [
+    Page { path: "/", kind: "text/html; charset=utf-8", text: r###"<!doctype html><title>x</title><b style="color:#fff">ок "#ff0" "##"</b>
+"### },
+]
