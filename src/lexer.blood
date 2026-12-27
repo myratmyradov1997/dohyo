@@ -199,6 +199,19 @@ fn Lexer.missing_colon(l: Lexer) fails { Oops } {
     if word.len() > 0 { fail Oops { line: l.out[first].line, col: l.out[end].col, msg: "В конце строки с $word нужно двоеточие «:»" } }
 }
 
+/// «while True {» — привычка из Arduino. Скобка стоит последней в строке, а начинается строка с if, while, for…
+fn Lexer.brace_block(l: Lexer, from: u64) fails { Oops } {
+    if !l.open.is_empty() || l.out.len() < 2 { return }
+    let i = from + 1
+    while i < l.src.len() && (l.src.byte(i) == ' ' || l.src.byte(i) == '\t' || l.src.byte(i) == '\r') { i += 1 }
+    if i < l.src.len() && l.src.byte(i) != '\n' { return }
+    let first = l.out.len() - 1
+    while first > 0 && !(l.out[first - 1].kind is .Newline | .Indent | .Dedent) { first -= 1 }
+    if l.out[first].kind is .If | .Elif | .Else | .While | .For | .Def {
+        fail l.oops(from, "Вместо { в Python ставят двоеточие, а закрывающая } не нужна: блок виден по отступу")
+    }
+}
+
 /// Отступ в начале строки. true — строка пустая, её пропускаем.
 fn Lexer.indentation(mut l: Lexer) -> bool fails { Oops } {
     let width: u32 = 0
@@ -253,6 +266,8 @@ fn Lexer.number(mut l: Lexer) fails { Oops } {
     }
     let (after, _) = l.scalar()
     if l.at < l.src.len() && is_letter(after) {
+        if after == 'o' || after == 'O' || after == 0x043E || after == 0x041E { fail l.oops(from, "Здесь буква «О» вместо цифры 0") }
+        if after == 0x0417 || after == 0x0437 { fail l.oops(from, "Здесь буква «З» вместо цифры 3") }
         fail l.oops(from, "Имя не может начинаться с цифры, а между числом и словом нужен пробел или знак")
     }
     let raw = l.src[from..l.at].clone()
@@ -335,6 +350,7 @@ fn Lexer.sign(mut l: Lexer, c: u32, size: u64) fails { Oops } {
     let from = l.at
     let n = l.peek(1)
     let n2 = l.peek(2)
+    if c == '{' { l.brace_block(from)? }
     if c == '&' && n == '&' { fail l.oops(from, "В Python вместо && пишут and") }
     if c == '|' && n == '|' { fail l.oops(from, "В Python вместо || пишут or") }
     if (c == '+' && n == '+') || (c == '-' && n == '-' && (n2 == 0 || n2 == '\n' || n2 == '\r' || n2 == ')' || n2 == ';' || n2 == '#')) {
@@ -342,6 +358,15 @@ fn Lexer.sign(mut l: Lexer, c: u32, size: u64) fails { Oops } {
     }
     if c == '=' && (n == '>' || n == '<') { fail l.oops(from, "Знак «не меньше» пишут >=, «не больше» — <=") }
     if c == '!' && n != '=' { fail l.oops(from, "В Python вместо ! пишут not") }
+    if c == '&' && n == '&' { fail l.oops(from, "В Python вместо && пишут and") }
+    if c == '|' && n == '|' { fail l.oops(from, "В Python вместо || пишут or") }
+    if c == '=' && (n == '+' || n == '-') && n2 == ' ' {
+        let sign = if n == '+' { "+" } else { "-" }
+        fail l.oops(from, "Знаки стоят наоборот. Чтобы изменить переменную, пиши $sign=, например x $sign= 1")
+    }
+    if c == '/' && n == '/' && (l.out.is_empty() || l.out[l.out.len() - 1].kind is .Newline | .Indent | .Dedent) {
+        fail l.oops(from, "Комментарий в Python начинается со знака #, а не с //")
+    }
     let (kind, len): (T, u64) = match c {
         '(' => (.LPar, 1), ')' => (.RPar, 1), '[' => (.LSq, 1), ']' => (.RSq, 1), '{' => (.LCur, 1), '}' => (.RCur, 1),
         ',' => (.Comma, 1), ':' => (.Colon, 1), '.' => (.Dot, 1), ';' => (.Semi, 1), '~' => (.Tilde, 1),

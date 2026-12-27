@@ -290,6 +290,7 @@ fn Compiler.leftover(c: Compiler) -> Oops {
             let p = c.toks[c.at - 1].text.clone()
             if k is .Str || p == "print" { return c.oops("После «$p» нужны скобки: $p(...)") }
         }
+        if c.at > 0 && c.toks[c.at - 1].kind is .RPar && c.kind_at(c.at + 1) is .LPar { return c.oops("Каждую команду пиши с новой строки: «$t» перенеси на следующую") }
         return c.oops("Перед «$t» чего-то не хватает: знака, запятой или скобки")
     }
     c.oops("Не понимаю конец этой строки")
@@ -370,6 +371,9 @@ fn Compiler.from_statement(mut c: Compiler) fails { Oops } {
 /// Двоеточие после заголовка и сам блок.
 fn Compiler.block(mut c: Compiler, what: str) fails { Oops } {
     if c.kind() is .Assign { fail c.oops("Чтобы сравнить, нужны два знака: ==. Один знак = записывает значение") }
+    if c.kind() is .Name && c.toks[c.at].text == "then" || c.kind() is .Name && c.toks[c.at].text == "do" {
+        fail c.oops("Слово «${c.toks[c.at].text}» в Python не нужно, вместо него ставят двоеточие")
+    }
     if !c.eat(.Colon) { fail c.oops("В конце строки с $what нужно двоеточие «:»") }
     if !c.eat(.Newline) {
         c.simple_line()?
@@ -548,6 +552,12 @@ fn Compiler.expr_or_assign(mut c: Compiler) fails { Oops } {
     let begin = c.at
     let .Some(first) = c.find_assign(begin) else {
         c.hint_keyword()?
+        if c.kind() is .Name && c.kind_at(begin + 1) is .Newline | .Semi | .Eof {
+            let name = c.toks[begin].text.clone()
+            for f in c.prog.funcs {
+                if f.name == name { fail c.oops("«$name» — это функция. Чтобы она выполнилась, нужны скобки: $name()") }
+            }
+        }
         let before = c.prog.code.len()
         c.tuple_expr()?
         if c.prog.code.len() > before && c.prog.code[c.prog.code.len() - 1].op is .Eq {
@@ -638,6 +648,9 @@ fn Compiler.store_one(mut c: Compiler, stop: u64) fails { Oops } {
         c.store_name(name)?
         c.step()
         return
+    }
+    if next is .Name && (name == "int" || name == "float" || name == "str" || name == "bool" || name == "let" || name == "var" || name == "const") {
+        fail c.oops("Слово «$name» здесь не нужно: в Python пишут просто ${c.toks[c.at + 1].text} = значение")
     }
     if next is .Name { fail c.oops("Имя переменной пишут одним словом: вместо пробела поставь _") }
     if next is .LPar { fail c.oops("Нельзя записать значение в вызов функции. Для сравнения нужны два знака: ==") }
@@ -774,6 +787,44 @@ fn Compiler.module_member(mut c: Compiler, home: str) fails { Oops } {
     c.native_call(i)?
 }
 
+/// Слова из других языков и конструкторов: что вместо них понимает этот робот.
+const HABITS: [(str, str); 24] = [
+    ("void", "Функцию в Python начинают словом def: def go():"),
+    ("function", "Функцию в Python начинают словом def: def go():"),
+    ("sleep", "Чтобы подождать, пиши wait(секунды): wait(0.5)"),
+    ("delay", "Чтобы подождать, пиши wait. Время в секундах, а не в миллисекундах: wait(0.5)"),
+    ("pause", "Чтобы подождать, пиши wait(секунды): wait(0.5)"),
+    ("turn", "Повернуть на месте можно командой left(мощность) или right(мощность)"),
+    ("rotate", "Повернуть на месте можно командой left(мощность) или right(мощность)"),
+    ("spin", "Повернуть на месте можно командой left(мощность) или right(мощность)"),
+    ("move", "Ехать вперёд — forward(мощность), назад — back(мощность)"),
+    ("drive", "Ехать вперёд — forward(мощность), назад — back(мощность)"),
+    ("go", "Ехать вперёд — forward(мощность), назад — back(мощность)"),
+    ("run", "Ехать вперёд — forward(мощность), назад — back(мощность)"),
+    ("ahead", "Ехать вперёд — forward(мощность)"),
+    ("backward", "Ехать назад — back(мощность)"),
+    ("reverse", "Ехать назад — back(мощность)"),
+    ("motor", "Два мотора включает команда motors(левый, правый)"),
+    ("brake", "Остановиться — stop()"),
+    ("halt", "Остановиться — stop()"),
+    ("dist", "Расстояние до соперника даёт distance()"),
+    ("sonar", "Расстояние до соперника даёт distance()"),
+    ("ultrasonic", "Расстояние до соперника даёт distance()"),
+    ("line", "Датчики линии называются line_left(), line_right() и line_back()"),
+    ("angle", "Направление робота в градусах даёт heading()"),
+    ("gyro", "Направление робота в градусах даёт heading()"),
+]
+
+/// То же слово, но все русские буквы, похожие на латинские, заменены: «х» и «x» становятся одинаковыми.
+fn same_look(word: str) -> str {
+    let out = ""
+    for c in word.chars() {
+        let t = latin_twin(c)
+        out.push_scalar(if t != 0 { t } else { scalar_of(c) })
+    }
+    out
+}
+
 /// «Не знаю такого имени» — и самое похожее из известных.
 fn Compiler.unknown(c: Compiler, name: str) -> Oops {
     let best = ""
@@ -782,6 +833,18 @@ fn Compiler.unknown(c: Compiler, name: str) -> Oops {
     let names: Vec<str> = []
     for n in c.scope.names { names.push(n.clone()) }
     for n in c.prog.globals { names.push(n.clone()) }
+    let look = same_look(name)
+    for n in names {
+        if same_look(n) == look { return c.oops("«$name» и «$n» выглядят одинаково, но одно имя набрано русскими буквами, а другое английскими. Набери оба на английской раскладке") }
+    }
+    if c.at > 0 && c.toks[c.at - 1].kind is .SlashSlash && !name.is_ascii() {
+        return c.oops("Комментарий в Python начинается со знака #, а не с //")
+    }
+    let own = false
+    for n in names { if std.text.damerau_levenshtein(lower, n.lower(), 1) is .Some(_) { own = true } }
+    if !own {
+        for h in HABITS { if h.0 == lower { return c.oops("Не знаю команды «$name». ${h.1}") } }
+    }
     for n in NATIVES { if n.home == "robot" || n.home == "" { names.push(n.name.clone()) } }
     for n in names {
         let cap: u64 = if name.len() < 5 { 1 } else { 2 }
@@ -1065,9 +1128,13 @@ fn Compiler.native_call(mut c: Compiler, i: u64) fails { Oops } {
         }
         if !c.eat(.Comma) { break }
     }
+    if c.kind() is .Name | .Int | .Num | .Str | .FStr { fail c.oops("Между значениями в скобках нужна запятая") }
     if !c.eat(.RPar) { fail c.oops("Не закрыта скобка после $name") }
     let lo = NATIVES[i].lo
     let hi = NATIVES[i].hi
+    if n == 2 && hi == 1 && c.at >= at + 6 && c.toks[at + 2].kind is .Int && c.toks[at + 3].kind is .Comma && c.toks[at + 4].kind is .Int && c.toks[at + 2].ival == 0 {
+        fail c.oops_at(at + 3, "Дробное число пишут через точку, а не через запятую: 0.${c.toks[at + 4].ival}")
+    }
     if n < lo || n > hi { fail c.oops_at(at, "Не то число значений в скобках. ${NATIVES[i].help}") }
     c.emit(.CallNative, i.to_i32(), n.to_i32() + end)
 }
@@ -1158,7 +1225,15 @@ fn Compiler.atom(mut c: Compiler) fails { Oops } {
         .Newline | .Eof | .Dedent => fail c.oops("Строка обрывается: здесь должно быть значение"),
         .Colon => fail c.oops("Перед двоеточием не хватает условия или значения"),
         .If | .While | .For | .Def | .Return | .Else | .Elif | .Import => fail c.oops("Здесь должно быть значение, а стоит слово Python"),
-        _ => fail c.oops("Здесь должно быть значение"),
+        .SlashSlash => fail c.oops("Комментарий в Python начинается со знака #, а не с //"),
+        _ => {
+            let prev: T = if c.at > 0 { c.toks[c.at - 1].kind } else { .Newline }
+            if prev is .Percent { fail c.oops("Знак % здесь не нужен: мощность пишут просто числом, например forward(50)") }
+            if prev is .And | .Or && c.kind() is .Lt | .Gt | .Le | .Ge | .EqEq | .Ne {
+                fail c.oops("После and и or условие пишут целиком: distance() > 10 and distance() < 50")
+            }
+            fail c.oops("Здесь должно быть значение")
+        },
     }
 }
 
@@ -1350,11 +1425,16 @@ fn Compiler.hidden_name(mut c: Compiler, name: str) {
 }
 
 fn Compiler.dict_atom(mut c: Compiler) fails { Oops } {
+    let begin = c.at
+    let opening = begin == 0 || c.toks[begin - 1].kind is .Newline | .Indent | .Dedent | .Semi | .Colon
     c.step()
     let n: i32 = 0
     while !(c.kind() is .RCur) {
         c.expr()?
-        if !c.eat(.Colon) { fail c.oops("В словаре пары пишут через двоеточие: {\"имя\": 5}") }
+        if !c.eat(.Colon) {
+            if opening { fail c.oops_at(begin, "Фигурные скобки здесь не нужны: в Python блок выделяют двоеточием и отступом") }
+            fail c.oops("В словаре пары пишут через двоеточие: {\"имя\": 5}")
+        }
         c.expr()?
         n += 1
         if !c.eat(.Comma) { break }
@@ -1383,6 +1463,20 @@ test "подсказки к частым ошибкам" {
     assert message_of("While True:\n    stop()\n").contains("while")
     assert message_of("x == 5\n").contains("сравнение") || message_of("x == 5\n").contains("Не знаю имени")
     assert message_of("motors(5)\n").contains("левый")
+    assert message_of("sleep(1)\n").contains("wait(секунды)")
+    assert message_of("turns = 1\nprint(turn)\n").contains("turns")
+    assert message_of("\u{0445} = 5\nprint(x)\n").contains("выглядят одинаково")
+    assert message_of("// едем вперёд!\nforward(50)\n").contains("#")
+    assert message_of("forward(50) // едем\n").contains("#")
+    assert message_of("{forward(50)}\n").contains("отступом")
+    assert message_of("def go():\n    stop()\ngo\n").contains("go()")
+    assert message_of("i = 0\ni =+ 1\n").contains("+=")
+    assert message_of("while True {\n    stop()\n}\n").contains("двоеточие")
+    assert message_of("wait(0,5)\n").contains("0.5")
+    assert message_of("int x = 5\n").contains("x = значение")
+    assert message_of("if 1 > 0 then:\n    stop()\n").contains("then")
+    assert message_of("stop() stop()\n").contains("новой строки")
+    assert message_of("x = 7 // 2\ny = {1: 2}\nz = -1\nz =-1\n") == ""
     assert message_of("if 1 > 0:\n    stop()\nelse if 2 > 1:\n    stop()\n").contains("elif")
     assert message_of("x = randint(1, 2)\n").contains("randint")
     assert message_of("import random\nx = random.randint(1, 2)\n") == ""
