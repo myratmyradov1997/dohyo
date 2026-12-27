@@ -208,8 +208,8 @@ async function send(robot) {
 
 function gears() {
   $("#gears").replaceChildren(...GEARS.map((g, i) => h("button", {
-    role: "radio", "aria-checked": String(i === state.gear), title: ["Быстрее всех, но толкает слабо", "Середина", "Медленная, зато толкает сильнее всех"][i],
-    onclick: () => { state.gear = i; store.set("gear." + state.me.id, i); gears(); },
+    role: "radio", "aria-checked": String(i === state.gear), title: GEAR_SAYS[i],
+    onclick: () => { state.gear = i; store.set("gear." + state.me.id, i); gears(); say(GEAR_SAYS[i]); },
   }, g)));
 }
 

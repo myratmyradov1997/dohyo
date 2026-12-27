@@ -10,7 +10,7 @@ const MASS: f64 = 1.0
 const INERTIA: f64 = 0.00375
 const GRAVITY: f64 = 9.81
 /// Сцепление шин с рингом и во сколько раз оно падает, когда колесо буксует.
-const GRIP: f64 = 0.9
+const GRIP: f64 = 1.0
 const SLIP: f64 = 0.88
 /// Половина расстояния между колёсами и сдвиг оси назад от центра.
 const TRACK: f64 = 0.065
@@ -28,9 +28,9 @@ pub fn Gear.from_index(i: u64) -> Gear { match i { 0 => .Fast, 2 => .Power, _ =>
 pub fn Gear.index(g: Gear) -> u64 { match g { .Fast => 0, .Normal => 1, .Power => 2 } }
 
 /// Скорость без нагрузки, м/с.
-pub fn Gear.top_speed(g: Gear) -> f64 { match g { .Fast => 1.05, .Normal => 0.78, .Power => 0.55 } }
+pub fn Gear.top_speed(g: Gear) -> f64 { match g { .Fast => 1.05, .Normal => 0.78, .Power => 0.42 } }
 /// Тяга одного колеса, когда робот упёрся, Н.
-pub fn Gear.push_force(g: Gear) -> f64 { match g { .Fast => 3.6, .Normal => 4.0, .Power => 5.6 } }
+pub fn Gear.push_force(g: Gear) -> f64 { match g { .Fast => 3.85, .Normal => 4.0, .Power => 5.0 } }
 
 @derive(Copy)
 pub struct Body {
@@ -261,7 +261,8 @@ fn blade(b: Body, nx: f64, ny: f64) -> bool {
     c * nx + s * ny > 0.85 && b.now_l + b.now_r > 0.1
 }
 
-/// В миг удара решается, чей нож окажется снизу.
+/// В миг удара решается, чей нож окажется снизу. Чем больше разница в скорости, тем сильнее поддет медленный:
+/// разогнавшийся робот выигрывает у того, кто ещё искал его, а равные упираются друг в друга.
 fn meet(mut a: Body, mut b: Body, t: Touch) {
     if t.count == 0 {
         a.apart += STEP
@@ -271,7 +272,7 @@ fn meet(mut a: Body, mut b: Body, t: Touch) {
     if a.apart > 0.12 {
         let va = (a.vx * t.nx + a.vy * t.ny) * a.grip
         let vb = -(b.vx * t.nx + b.vy * t.ny) * b.grip
-        let gain = clamp((va - vb).abs() * 0.15 + 0.1, 0.0, 0.2)
+        let gain = clamp((va - vb).abs() * 0.85, 0.0, 0.35)
         a.edge = if va > vb { 1.0 + gain } else { 1.0 - gain }
         b.edge = if va > vb { 1.0 - gain } else { 1.0 + gain }
     }
@@ -398,10 +399,26 @@ test "лоб в лоб сильная передача медленно двиг
 }
 
 test "удар в бок сильнее, чем лоб в лоб" {
-    let a = Body { x: -0.2, want_l: 1.0, want_r: 1.0 }
-    let b = Body { x: 0.0, a: std.f64.PI / 2.0, gear: .Power }
-    run_for(mut a, mut b, false, 0.9)
-    assert b.x > 0.2
+    let moved: Vec<f64> = []
+    for turn in [std.f64.PI / 2.0, std.f64.PI] {
+        let a = Body { x: -0.3, want_l: 1.0, want_r: 1.0 }
+        let b = Body { x: 0.0, a: turn, gear: .Power, want_l: 0.8, want_r: 0.8 }
+        // сбоку соперник стоит, лоб в лоб он ещё и толкает навстречу
+        if turn < 2.0 { b.want_l = 0.0; b.want_r = 0.0 }
+        run_for(mut a, mut b, false, 0.9)
+        moved.push(b.x)
+    }
+    assert moved[0] > moved[1] + 0.1
+}
+
+test "разгон решает: кто влетел в стоящего, тот и толкает" {
+    let a = Body { x: -0.3, want_l: 1.0, want_r: 1.0 }
+    let b = Body { x: 0.0, a: std.f64.PI }
+    run_for(mut a, mut b, false, 0.4)
+    b.want_l = 1.0
+    b.want_r = 1.0
+    run_for(mut a, mut b, false, 0.8)
+    assert b.x > 0.1
 }
 
 test "датчик видит соперника впереди и не видит сзади" {
