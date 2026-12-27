@@ -232,6 +232,9 @@ a.quiet { color: inherit; text-decoration: none; }
 
 .trouble { background: var(--bad); color: #fff; font-weight: 600; padding: .7rem 1rem; border-radius: 8px; }
 
+.report .note { color: var(--ink); margin-top: .6rem; font-size: .92rem; } .report section { margin-top: 1.6rem; } .report .r { text-align: right; font-variant-numeric: tabular-nums; } .report table { width: 100%; } .report td:first-child { max-width: 46rem; }
+@media print { .report .tools, .report .bar { display: none; } .report section { break-inside: avoid; } }
+
 /* большой экран */
 .wall { background: var(--night); color: #fff; overflow: hidden; font-size: clamp(16px, 1.35vw, 30px); }
 .wall main { height: 100vh; }

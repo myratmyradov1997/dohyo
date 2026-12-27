@@ -221,14 +221,17 @@ pub fn check(q: RunIn) -> str {
 
 fn gear_name(g: u64) -> str { match g { 0 => "быстрая", 2 => "силовая", _ => "обычная" } }
 
+/// Текст, который не сломает таблицу: без разделителей, кавычек и переводов строки.
+fn one_cell(s: str) -> str { s.replace(";", ",").replace("\"", "'").replace("\r", " ").replace("\n", " ") }
+
 /// Строка журнала попыток: её потом открывают в Excel.
-fn Hall.note(mut h: Hall, i: u64, kind: str, task: str, result: str, score: str, secs: f64, q: RunIn) {
+fn Hall.note(mut h: Hall, i: u64, kind: str, task: str, result: str, score: str, secs: f64, q: RunIn, why: str = "") {
     let time = ""
     std.text.push_f64(mut time, secs, 1)
     let lines: u64 = 1
     for i in 0..q.code.len() { if q.code.byte(i) == '\n' { lines += 1 } }
     let p = h.players[i].clone()
-    h.journal.push("${h.clock};${p.group};${p.name};$kind;$task;$result;$score;${time.replace(".", ",")};${gear_name(q.gear)};$lines\n")
+    h.journal.push("${h.clock};${p.group};${p.name};$kind;$task;$result;$score;${time.replace(".", ",")};${gear_name(q.gear)};$lines;${one_cell(why)}\n")
 }
 
 /// Отмечает удачу или неудачу и считает, сколько раз подряд не вышло.
@@ -272,13 +275,13 @@ pub fn Hall.mission(mut h: Hall, token: str, task: u64, q: RunIn) -> std.bytes.B
         let a = dohyo.sim.attempt(task, f, 1)?
         if a.passed { h.players[i].missions[task] = 2 }
         h.players[i].mark(key, a.passed)
-        h.note(i, "миссия", "${task + 1}. $title", if a.passed { "выполнено" } else { "нет" }, "", a.time, q)
+        h.note(i, "миссия", "${task + 1}. $title", if a.passed { "выполнено" } else { "нет" }, "", a.time, q, if a.passed { "" } else { a.say })
         let out = MissionOut { ok: true, passed: a.passed, say: a.say.clone(), variant: a.variant, variants: dohyo.sim.MISSIONS[task].variants, me: h.players[i].me(false) }
         splice(std.json.encode(out), a.tape)
     } catch {
         dohyo.py.Oops { line, col, msg } => {
             h.players[i].mark(key, false)
-            h.note(i, "миссия", "${task + 1}. $title", "ошибка в коде", "", 0.0, q)
+            h.note(i, "миссия", "${task + 1}. $title", "ошибка в коде", "", 0.0, q, "Строка $line: $msg")
             plain(broken(dohyo.py.Oops { line, col, msg }))
         },
     }
@@ -342,7 +345,7 @@ pub fn Hall.fight(mut h: Hall, token: str, q: RunIn) -> std.bytes.Bytes fails { 
     } catch {
         dohyo.py.Oops { line, col, msg } => {
             h.players[i].mark(key, false)
-            h.note(i, "бой", q.foe, "ошибка в коде", "", 0.0, q)
+            h.note(i, "бой", q.foe, "ошибка в коде", "", 0.0, q, "Строка $line: $msg")
             plain(broken(dohyo.py.Oops { line, col, msg }))
         },
         No { status, why } => fail No { status, why },

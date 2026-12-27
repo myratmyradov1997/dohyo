@@ -39,7 +39,7 @@ function paint() {
     ...(data.trouble ? [h("p", { class: "trouble", role: "alert" }, data.trouble)] : []),
     h("div", { class: "tools" },
       h("div", { class: "chips" }, ["", ...groups].map(g => h("button", { class: g === group ? "on" : "", onclick: () => { group = g; paint(); } }, g || "Все классы"))),
-      h("button", { class: "quiet", onclick: journal }, "Скачать журнал попыток"),
+      h("a", { class: "quiet", href: "/report#" + pin, target: "_blank" }, "Отчёт по попыткам"),
       h("p", { id: "note", class: "say bad", "aria-live": "polite" })),
     h("section", { class: "cupbox" }, cupTools(sent, bots)),
     rows.length ? h("div", { class: "scroll" }, h("table", { class: "class" },
@@ -104,14 +104,6 @@ async function card(p) {
     ...(slots.length ? slots.map(s => h("details", { open: s.key === p.streak_key }, h("summary", {}, title(s.key)), h("pre", {}, s.code))) : [h("p", {}, "Программ пока нет.")]),
     h("div", { class: "row" }, h("button", { class: "go", onclick: () => d.close() }, "Закрыть"), remove));
   d.showModal();
-}
-
-async function journal() {
-  try {
-    const r = await fetch("/api/journal", { headers: secret() });
-    if (!r.ok) throw new Error((await r.json()).why);
-    save(`dohyo-${new Date().toISOString().slice(0, 10)}.csv`, await r.blob(), "text/csv");
-  } catch (e) { $("#note").textContent = e.message; }
 }
 
 (async () => { meta = await api("/api/meta"); if (pin) await load(); else ask(); setInterval(() => { if (pin && $("table, .empty") && !$("#card").open) load(); }, 2000); })();
