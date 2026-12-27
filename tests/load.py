@@ -2,7 +2,7 @@
 python3 tests/load.py [учеников] [секунд]"""
 import http.client, json, random, re, shutil, signal, subprocess, sys, threading, time
 people, secs, port, data = int(sys.argv[1]) if len(sys.argv) > 1 else 30, float(sys.argv[2]) if len(sys.argv) > 2 else 15, 8095, "tmp/load-data"
-shutil.rmtree(data, ignore_errors=True)
+__import__("os").makedirs("tmp", exist_ok=True); shutil.rmtree(data, ignore_errors=True)
 log = open("tmp/load.log", "w"); server = subprocess.Popen(["build/dohyo", "serve", str(port), data], stdout=log, stderr=log); time.sleep(1)
 codes = re.findall(r'code: r#"(.*?)"#', open("src/bots.blood").read(), re.S)
 heavy = "while True:\n    x = 0\n    for i in range(300):\n        x += i * i % 7\n    forward(x % 100)\n"

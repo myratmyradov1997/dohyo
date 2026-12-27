@@ -4,6 +4,9 @@
 const EAST = "#e2452f", WEST = "#2f7bea";
 const STRIDE = 10;
 
+// Старые браузеры не умеют скруглять углы на холсте: рисуем обычный прямоугольник.
+CanvasRenderingContext2D.prototype.roundRect ??= function (x, y, w, h) { this.rect(x, y, w, h); };
+
 class Tape {
   constructor(raw) {
     Object.assign(this, raw);

@@ -3,7 +3,7 @@ import json, shutil, signal, subprocess, sys, time, pathlib, re, urllib.request
 from playwright.sync_api import sync_playwright
 port = sys.argv[1] if len(sys.argv) > 1 else "8093"
 base, data, out = f"http://127.0.0.1:{port}", "tmp/shots-data", pathlib.Path("tmp/shots")
-shutil.rmtree(data, ignore_errors=True)
+out.mkdir(parents=True, exist_ok=True); shutil.rmtree(data, ignore_errors=True)
 log = open("tmp/shots.log", "w")
 server = subprocess.Popen(["build/dohyo", "serve", port, data], stdout=log, stderr=log)
 time.sleep(1)

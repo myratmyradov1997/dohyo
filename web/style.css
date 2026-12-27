@@ -130,7 +130,7 @@ code { font-family: var(--code); font-size: .92em; background: #eef1f6; padding:
 .rounds button { width: 1.9rem; height: 1.9rem; border-radius: 6px; background: var(--night2); font-weight: 600; }
 .rounds .on { background: #fff; color: var(--ink); }
 .stage { position: relative; flex: 1 1 auto; min-height: 220px; display: grid; place-items: center; container-type: size; }
-.stage canvas { width: min(100cqw, 100cqh); aspect-ratio: 1; }
+.stage canvas { width: min(44vw, 52vh); width: min(100cqw, 100cqh); aspect-ratio: 1; }
 .shout { position: absolute; bottom: 4%; left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .8rem; pointer-events: none; }
 .shout > * { pointer-events: auto; }
 .shout b, .shout i { background: rgba(10, 14, 26, .88); padding: .5em .9em; border-radius: 8px; font: 700 1.1rem var(--head); }
