@@ -30,11 +30,17 @@ async function poll() {
   } catch (e) { if (!wall.firstChild) wall.replaceChildren(h("p", { class: "lost" }, e.message)); }
 }
 
-// Таблица целиком помещается на экран при любом числе роботов: подбираем размер строк.
-function fitted(height = 80) {
-  const t = cupTable(cup);
-  t.style.fontSize = `min(1em, ${(height / (cup.rows.length + 3.4) / 2.05).toFixed(3)}vh)`;
-  return t;
+// Таблица для последней парты: если роботов больше двенадцати, две колонки, и строки всегда занимают всю высоту.
+function fitted(height = 78, columns = cup.rows.length > 12 ? 2 : 1) {
+  const n = cup.order.length, per = Math.ceil(n / columns), live = cup.stage === "circle";
+  const hot = new Set(live ? cup.last.flatMap(([a, b]) => [a, b]) : []), through = n >= 8 ? 8 : n >= 4 ? 4 : 2;
+  const line = (i, place) => {
+    const r = cup.rows[i];
+    return h("li", { class: [hot.has(i) && "hot", place < through && "through"].filter(Boolean).join(" ") }, h("i", {}, String(place + 1)), h("b", {}, r.robot), h("span", {}, r.name), h("em", {}, `${r.taken}:${r.given}`), h("strong", {}, String(r.points)));
+  };
+  return h("section", { class: "board" },
+    h("h2", {}, live ? "Каждый с каждым" : "Итоги круга", h("small", {}, live ? `бой ${cup.done} из ${cup.total}. ` : "", "Победа 2 очка, ничья 1. В плей-офф проходят жёлтые.")),
+    h("ol", { style: `font-size:min(1.5em, ${(height / per / 1.95).toFixed(3)}vh); grid-template-rows: repeat(${per}, 1fr); grid-template-columns: repeat(${columns}, minmax(0, 1fr))` }, cup.order.map(line)));
 }
 
 // ---- ожидание: адрес, QR-код и роботы, которые уже на арене ----
@@ -101,7 +107,7 @@ async function present(i) {
 
 function finale() {
   advance = null;
-  wall.replaceChildren(h("div", { class: "finale" }, h("h1", {}, "Победители"), cupPodium(cup), fitted(66)));
+  wall.replaceChildren(h("div", { class: "finale" }, h("h1", {}, "Победители"), cupPodium(cup), fitted(68, 1)));
 }
 
 (async () => {

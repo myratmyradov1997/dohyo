@@ -246,6 +246,7 @@ fn Vm.loop_ops(mut vm: Vm) fails { Fault } {
                     .Num(x) => vm.push(.Num(-x)),
                     _ => {
                         let .Some(i) = int_of(v) else { fail fault("Минус можно поставить только перед числом, а здесь ${kind_name(v)}") }
+                        if i == std.i64.MIN { fail fault("Слишком большое число") }
                         vm.push(.Int(0 - i))
                     },
                 }
@@ -1280,7 +1281,7 @@ fn Vm.native(mut vm: Vm, id: Fn, args: Vec<Value>) -> Value fails { Fault } {
         .LineLeft => .Bool(vm.port.line_left),
         .LineRight => .Bool(vm.port.line_right),
         .LineBack => .Bool(vm.port.line_back),
-        .Heading => .Int(vm.port.heading.to_i64() % 360),
+        .Heading => .Int(vm.port.heading.round().to_i64()),
         .Speed => .Num((vm.port.speed * 10.0).round() / 10.0),
         .Touch => .Bool(vm.port.touch),
         .Timer => .Num((vm.port.time * 100.0).round() / 100.0),
@@ -1306,7 +1307,10 @@ fn Vm.native(mut vm: Vm, id: Fn, args: Vec<Value>) -> Value fails { Fault } {
             }
         },
         .Abs => {
-            if int_of(args[0]) is .Some(i) { return .Int(if i < 0 { 0 - i } else { i }) }
+            if int_of(args[0]) is .Some(i) {
+                if i == std.i64.MIN { fail fault("Слишком большое число") }
+                return .Int(if i < 0 { 0 - i } else { i })
+            }
             .Num(need_num(args[0], "abs")?.abs())
         },
         .Min | .Max => {
@@ -1505,4 +1509,10 @@ test "ошибки при выполнении" {
     assert output_of("print(1 / 0)").contains("ноль")
     assert output_of("k = 0\ndef f():\n    k += 1\nf()").contains("global k")
     assert output_of("x = []\nwhile True:\n    x.append(x)\n").contains("Слишком длинный")
+}
+
+test "самое маленькое целое число не роняет интерпретатор" {
+    for code in ["print(-(-9223372036854775807 - 1))", "print(abs(-9223372036854775807 - 1))", "print((-9223372036854775807 - 1) // -1)"] {
+        assert output_of(code).contains("большое число")
+    }
 }

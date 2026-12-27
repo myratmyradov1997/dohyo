@@ -26,6 +26,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
             _ => { std.sys.Stdio.eprintln("не получилось прочитать программы"); 2 },
         }
     }
+    if args.len() >= 2 && args[0] == "pymany" {
+        // много программ в одном файле через знак \u{1}: так проверка краёв идёт быстро
+        let src = std.sys.Fs.read_text(args[1]) ?? ""
+        for one in src.split("\u{1}") { let _ = dohyo.py.output_of(one) }
+        return 0
+    }
     if args.len() == 0 || args[0] == "serve" {
         let o = options(args)
         try {

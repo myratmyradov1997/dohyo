@@ -188,10 +188,18 @@ fn turn(mut h: dohyo.hall.Hall, dir: str, now_ms: u64) needs { std.sys.Fs, std.s
         let lines = std.mem.take(mut h.journal)
         let text = ""
         for l in lines { text.push(l) }
-        append("$dir/журнал.csv", text) ?? ()
+        try { append("$dir/журнал.csv", text)?; h.trouble = "" } catch {
+            _ => {
+                // строки не теряем: попробуем дописать на следующем такте
+                h.journal = [text]
+                h.trouble = "Журнал попыток не записывается на диск. Проверь свободное место и папку $dir."
+            },
+        }
     }
     if h.dirty && now_ms % 2000 < 250 {
-        try { std.sys.Fs.write_atomic("$dir/зал.json", std.bytes.of_str(h.save())[..])?; h.dirty = false } catch { _ => {} }
+        try { std.sys.Fs.write_atomic("$dir/зал.json", std.bytes.of_str(h.save())[..])?; h.dirty = false; h.trouble = "" } catch {
+            _ => h.trouble = "Успехи учеников не сохраняются на диск. Проверь свободное место и папку $dir.",
+        }
     }
     if h.cup.stage is .Circle {
         let pairs = h.cup.batch(60)
@@ -234,6 +242,8 @@ pub fn open(o: Options) -> dohyo.hall.Hall needs { std.sys.Host } fails { std.sy
     std.sys.Stdio.write_out("  Учителю:   http://localhost:${o.port}/teacher#${h.pin}\n")?
     std.sys.Stdio.write_out("  Экран:     http://localhost:${o.port}/screen#${h.pin}\n\n")?
     std.sys.Stdio.write_out("Код учителя ${h.pin}. Данные лежат в папке ${o.dir}. Остановить: Ctrl-C.\n")?
+    // отсюда адрес с кодом берёт запускающий файл, чтобы сразу открыть страницу учителя
+    std.sys.Fs.write_atomic("${o.dir}/адрес-учителя.txt", std.bytes.of_str("http://localhost:${o.port}/teacher#${h.pin}")[..])?
     h
 }
 

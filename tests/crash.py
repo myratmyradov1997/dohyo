@@ -8,7 +8,7 @@ base = [open(f).read() for f in glob.glob("tests/py/*.py")]
 base += re.findall(r'code: r#"(.*?)"#', open("src/bots.blood").read(), re.S)
 base += [s.encode().decode("unicode_escape").encode("latin1").decode() for s in re.findall(r'solution: "(.*?)" \}', open("src/missions.blood").read())]
 tokens = sorted({t for s in base for t in re.findall(r"\w+|[^\w\s]+|\n +", s)})
-extra = ["9223372036854775807", "-9223372036854775808", "99999999999999999999", "1e308", "-1e308", "1e-320", "0", "-1", "0.0", "''", "'я'", "'😀'", "[]", "{}", "()", "None", "True",
+extra = ["(-9223372036854775807 - 1)", "-(-9223372036854775807 - 1)", "abs(-9223372036854775807 - 1)", "9223372036854775807", "-9223372036854775808", "99999999999999999999", "1e308", "-1e308", "1e-320", "0", "-1", "0.0", "''", "'я'", "'😀'", "[]", "{}", "()", "None", "True",
   "1 // 0", "1 % 0", "2 ** 64", "2 ** -1", "0 ** -1", "(-8) ** 0.5", "'a' * 10**9", "[0] * 10**9", "range(10**18)", "range(0, 10, 0)", "x[-100]", "x[1:-1:2]", "x[::-1]", "'%s' % 5", "f'{1:99999d}'",
   "f'{1.5:.400f}'", "chr(-1)", "chr(55296)", "chr(1114112)", "ord('')", "int('9' * 40)", "int('')", "float('nan')", "float('inf')", "int(float('inf'))", "round(1e300)", "round(2.5, 400)", "round(5, -30)",
   "wait(-1)", "wait(1e300)", "wait(float('nan'))", "motors(float('nan'), 1e300)", "forward(10**30)", "random.randint(5, 1)", "random.randint(-9223372036854775808, 9223372036854775807)", "random.choice([])",

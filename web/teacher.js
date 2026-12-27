@@ -6,7 +6,7 @@ if (location.hash) history.replaceState(null, "", location.pathname);
 const secret = () => ({ "X-Pin": pin });
 
 function ask(why = "") {
-  const input = h("input", { inputMode: "numeric", maxLength: 4, placeholder: "4 цифры", "aria-label": "Код учителя" });
+  const input = h("input", { inputMode: "numeric", maxLength: 6, placeholder: "6 цифр", "aria-label": "Код учителя" });
   $("#main").replaceChildren(h("form", { class: "ask", onsubmit: e => { e.preventDefault(); pin = input.value.trim(); load(); } },
     h("h1", {}, "Код учителя"), h("p", {}, "Он напечатан в окне, где запущен сервер."), input, h("button", { class: "go" }, "Открыть"), h("p", { class: "say bad", role: "alert" }, why)));
   input.focus();
@@ -36,6 +36,7 @@ function paint() {
   if ($("#main").contains(document.activeElement) && document.activeElement.matches("select, input")) return;
   const bots = h("input", { type: "checkbox", id: "bots", checked: store.get("bots", false), onchange: e => store.set("bots", e.target.checked) });
   $("#main").replaceChildren(
+    ...(data.trouble ? [h("p", { class: "trouble", role: "alert" }, data.trouble)] : []),
     h("div", { class: "tools" },
       h("div", { class: "chips" }, ["", ...groups].map(g => h("button", { class: g === group ? "on" : "", onclick: () => { group = g; paint(); } }, g || "Все классы"))),
       h("button", { class: "quiet", onclick: journal }, "Скачать журнал попыток"),

@@ -282,6 +282,7 @@ function verdict() {
   const o = r.rounds[r.round], who = o.winner === 1 ? state.me.name : r.foe;
   const text = o.winner ? `Раунд ${r.round + 1}: ${who} ${REASONS[o.reason]}` : `Раунд ${r.round + 1}: ничья, ${REASONS[o.reason]}`;
   if (tape.error) complain(tape.error);
+  else if (tape.done != null && o.winner !== 1) say(`Программа закончилась через ${tape.done.toFixed(1).replace(".", ",")} с, и робот остался без управления. Чтобы он действовал весь раунд, оберни команды в \`while True:\`.`, "bad");
   if (r.round < r.rounds.length - 1) { box.replaceChildren(h("b", {}, text), next("Следующий раунд", () => watch(r.round + 1))); return; }
   const total = `${r.a}:${r.b}`;
   if (r.won && r.bot != null) {

@@ -25,6 +25,9 @@ pub struct Player {
     robot: str = ""
     sent: str = ""
     sent_gear: u64 = 1
+    /// Неверные коды подряд и время последнего: чужой код нельзя подбирать перебором.
+    wrong: u64 = 0
+    wrong_at: i64 = 0
 }
 
 @derive(std.Json)
@@ -43,13 +46,15 @@ pub struct Hall {
     clock: str = ""
     now: i64 = 0
     addresses: Vec<str> = []
+    /// Что пошло не так при записи на диск: это видит учитель.
+    trouble: str = ""
 }
 
 pub const NAME_MAX: u64 = 24
 
 pub fn Hall.new(seed: u64) -> Hall {
     let h = Hall { pin: "", rng: std.rand.seeded(seed) }
-    h.pin = h.digits()
+    h.pin = "${h.rng.below(900000) + 100000}"
     h
 }
 
@@ -168,7 +173,13 @@ pub fn Hall.join(mut h: Hall, q: JoinIn) -> Me fails { No } {
     for i in 0..h.players.len() {
         if same(h.players[i].name, name) && same(h.players[i].group, group) {
             if q.pass.len() == 0 { fail no(409, "Такое имя уже есть. Если это ты — введи свой код, если нет — добавь первую букву фамилии.") }
-            if q.pass != h.players[i].pass { fail no(403, "Код не подходит. Его можно узнать у учителя.") }
+            if h.players[i].wrong >= 8 && h.now - h.players[i].wrong_at < 120000 { fail no(403, "Слишком много неверных кодов. Подожди две минуты или спроси код у учителя.") }
+            if q.pass != h.players[i].pass {
+                h.players[i].wrong += 1
+                h.players[i].wrong_at = h.now
+                fail no(403, "Код не подходит. Его можно узнать у учителя.")
+            }
+            h.players[i].wrong = 0
             return h.players[i].me(true)
         }
     }
@@ -398,7 +409,7 @@ struct Pupil {
 }
 
 @derive(std.Json)
-struct ClassOut { players: Vec<Pupil>, addresses: Vec<str> }
+struct ClassOut { players: Vec<Pupil>, addresses: Vec<str>, trouble: str }
 
 pub fn Hall.is_teacher(h: Hall, pin: str) -> bool { pin.len() > 0 && pin == h.pin }
 
@@ -411,7 +422,7 @@ pub fn Hall.class(h: Hall) -> str {
             idle: (h.now - p.seen) / 1000, robot: p.robot.clone(), sent: p.sent.len() > 0
         })
     }
-    std.json.encode(ClassOut { players: out, addresses: h.addresses.clone() })
+    std.json.encode(ClassOut { players: out, addresses: h.addresses.clone(), trouble: h.trouble.clone() })
 }
 
 pub fn Hall.pupil_code(h: Hall, id: u64) -> str fails { No } {
@@ -510,6 +521,16 @@ test "вход: новое имя, занятое имя, возвращение
     assert again.contains("уже есть")
     assert h.join(JoinIn { name: "Аня К.", group: "7А", pass: me.pass.clone() })?.token == me.token
     assert h.players.len() == 1
+}
+
+test "код нельзя подобрать перебором" {
+    let h = ready_hall()
+    let me = h.join(JoinIn { name: "Тест" })?
+    for _ in 0..8 { let _ = h.join(JoinIn { name: "Тест", pass: "0000" }) ?? continue }
+    let right = try { h.join(JoinIn { name: "Тест", pass: me.pass.clone() })?.name } catch { No { why, .. } => why.clone() }
+    assert right.contains("Слишком много")
+    h.now += 130000
+    assert h.join(JoinIn { name: "Тест", pass: me.pass.clone() })?.id == me.id
 }
 
 test "имена чистятся от разметки и формул" {

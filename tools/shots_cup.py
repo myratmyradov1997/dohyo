@@ -28,7 +28,7 @@ try:
         for b in range(rnd.randint(0, 5)):
             if not call("/api/fight", {"code": code, "gear": gear, "foe": f"bot:{b}"}, X_Token=t)["won"]: break
         if i != 3: call("/api/submit", {"code": code, "gear": gear, "robot": robots[i]}, X_Token=t)
-    pin = re.search(r"#(\d{4})", open("tmp/shots.log").read()).group(1)
+    pin = re.search(r"#(\d+)", open("tmp/shots.log").read()).group(1)
     with sync_playwright() as p:
         b = p.chromium.launch()
         big = b.new_page(viewport={"width": 1920, "height": 1080}); desk = b.new_page(viewport={"width": 1366, "height": 768}); print_ = b.new_page(viewport={"width": 1200, "height": 900})
