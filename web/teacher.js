@@ -52,7 +52,7 @@ function paint() {
           p.missions.map((m, i) => h("td", { class: "n" }, h("i", { class: ["cell", "cell tried", "cell done"][m], title: `${meta.missions[i].title}: ${plural(p.mission_tries[i], "попытка", "попытки", "попыток")}` }, p.mission_tries[i] ? String(p.mission_tries[i]) : ""))),
           h("td", {}, r ? meta.bots[r - 1].rank : "—"), h("td", {}, p.robot || "—"), h("td", {}, ago(p.idle)));
       }))))
-      : h("p", { class: "empty" }, "Пока никто не вошёл. Ученики открывают ", h("b", {}, data.addresses[0]), " в браузере, компьютеры должны быть в одной сети с этим."),
+      : h("p", { class: "empty" }, "Пока никто не вошёл. Ученики открывают ", h("b", {}, data.addresses[0]), " в браузере, компьютеры должны быть в одной сети с этим. Если сеть не пускает, раздай ", h("a", { href: "/home", download: "Дохё дома.html" }, "версию для дома"), ": это один файл, он работает без сети, а готовых роботов можно собрать файлами."),
     rows.length > 0 && h("p", { class: "legend" }, "Число в клетке — сколько раз миссию запускали. Зелёная клетка — выполнена, жёлтая — ещё нет."));
   if (on && $("#" + on)) $("#" + on).focus();
 }
@@ -67,6 +67,7 @@ function cupTools(sent, bots) {
     !live && h("label", {}, bots, " добавить роботов из лестницы"),
     h("div", { class: "row" },
       live ? h("button", { class: "quiet", onclick: () => act("stop", {}) }, cup.stage === "over" ? "Убрать результаты" : "Прервать турнир") : h("button", { class: "go", onclick: () => act("start", { group, bots: bots.checked }) }, group ? `Начать турнир ${group}` : "Начать турнир"),
+      !live && h("label", { class: "quiet file" }, "Добавить роботов из файлов", h("input", { type: "file", multiple: true, accept: ".py,.txt", onchange: e => bring([...e.target.files]) })),
       h("a", { class: "quiet", href: "/screen#" + pin, target: "_blank" }, "Открыть экран для проектора"),
       cup.stage === "over" && h("a", { class: "quiet", href: "/awards#" + pin, target: "_blank" }, "Грамоты")),
   ];
@@ -74,6 +75,21 @@ function cupTools(sent, bots) {
 
 async function act(what, body) {
   try { await api("/api/cup/" + what, body, secret()); await load(); } catch (e) { $("#note").textContent = e.message; }
+}
+
+// Роботы, которых ученики принесли файлами: из домашней версии или просто программы .py
+async function bring(files) {
+  const good = [], bad = [];
+  for (const f of files) {
+    try {
+      const { above, ...robot } = readRobot(await f.text(), f.name), r = await api("/api/import", robot, secret());
+      r.ok ? good.push(`${r.robot} (${r.name}${r.replaced ? ", прежний робот заменён" : ""})`) : bad.push(`${f.name}, строка ${r.error.line + above}: ${r.error.msg}`);
+    } catch (e) { bad.push(`${f.name}: ${e.message}`); }
+  }
+  await load();
+  const d = $("#card");
+  d.replaceChildren(h("h2", {}, "Роботы из файлов"), good.length > 0 && h("p", {}, `На арене: ${good.join(", ")}.`) || "", bad.length > 0 && h("div", {}, h("p", {}, "Не добавлены:"), bad.map(t => h("p", { class: "say bad" }, t))) || "", h("div", { class: "row" }, h("button", { class: "go", onclick: () => d.close() }, "Понятно")));
+  d.showModal();
 }
 
 async function card(p) {
@@ -94,7 +110,7 @@ async function journal() {
   try {
     const r = await fetch("/api/journal", { headers: secret() });
     if (!r.ok) throw new Error((await r.json()).why);
-    h("a", { href: URL.createObjectURL(await r.blob()), download: `dohyo-${new Date().toISOString().slice(0, 10)}.csv` }).click();
+    save(`dohyo-${new Date().toISOString().slice(0, 10)}.csv`, await r.blob(), "text/csv");
   } catch (e) { $("#note").textContent = e.message; }
 }
 

@@ -1,0 +1,79 @@
+/// Домашняя версия: те же миссии и лестница внутри одной HTML-страницы, без сервера.
+/// Страница передаёт запрос вместе с сохранённым состоянием и получает ответ с новым состоянием.
+namespace dohyo.home
+
+@derive(std.Json)
+struct Ask { path: str, token: str = "", body: str = "", saved: str = "", seed: u64 = 1, now: i64 = 0 }
+
+@derive(std.Json)
+struct Head { status: u16, saved: str }
+
+fn tail(path: str, from: u64) -> u64 fails { dohyo.hall.No } {
+    std.num.parse_u64(path[from..]) ?? fail dohyo.hall.No { status: 404, why: "Нет такой страницы." }
+}
+
+fn body<T: std.Json>(q: Ask) -> T fails { dohyo.hall.No } {
+    std.json.decode<T>(q.body) ?? fail dohyo.hall.No { status: 400, why: "Запрос не разобрать." }
+}
+
+fn run_body(q: Ask) -> dohyo.hall.RunIn fails { dohyo.hall.No } {
+    let r = body<dohyo.hall.RunIn>(q)?
+    if r.code.len() > dohyo.py.MAX_SOURCE { fail dohyo.hall.No { status: 400, why: "Программа слишком длинная." } }
+    r
+}
+
+fn bytes(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out
+}
+
+fn reply(mut h: dohyo.hall.Hall, q: Ask) -> std.bytes.Bytes fails { dohyo.hall.No } {
+    if q.path == "/api/join" { return bytes(std.json.encode(h.join(body<dohyo.hall.JoinIn>(q)?)?)) }
+    if q.path == "/api/me" { return bytes(std.json.encode(h.me(q.token)?)) }
+    if q.path == "/api/check" { return bytes(dohyo.hall.check(run_body(q)?)) }
+    if q.path == "/api/fight" { return h.fight(q.token, run_body(q)?)? }
+    if q.path == "/api/replay" { return h.replay(q.token, run_body(q)?)? }
+    if q.path.starts_with("/api/mission/") { return h.mission(q.token, tail(q.path, 13)?, run_body(q)?)? }
+    if q.path.starts_with("/api/bot/") { return bytes(std.json.encode(h.bot_code(q.token, tail(q.path, 9)?)?)) }
+    fail dohyo.hall.No { status: 404, why: "Дома этого нет." }
+}
+
+/// Ответ: строка JSON с кодом и состоянием, перевод строки, тело ответа.
+fn answer(text: [u8]) -> std.bytes.Bytes {
+    let q = std.json.decode_bytes<Ask>(text) ?? return bytes("{\"status\":400,\"saved\":\"\"}\n{\"why\":\"Запрос не разобрать.\"}")
+    let h = dohyo.hall.Hall.new(q.seed)
+    if q.saved.len() > 0 { h.restore(q.saved) ?? () }
+    h.now = q.now
+    let status: u16 = 200
+    let out = if q.path == "/api/meta" { bytes(dohyo.web.meta()) }
+        else if q.path == "/api/demo" { dohyo.web.demo() ?? bytes("{}") }
+        else {
+            try { reply(mut h, q)? } catch {
+                dohyo.hall.No { status: s, why } => { status = s; bytes(std.json.encode(dohyo.web.Refusal { why })) },
+            }
+        }
+    let all = bytes(std.json.encode(Head { status, saved: if h.dirty { h.save() } else { "" } }))
+    all.push_byte('\n')
+    all.push_bytes(out.view_of())
+    all
+}
+
+/// Кладёт ответ в `out` и возвращает его длину. Если места не хватило, ничего не пишет: страница повторит с большим буфером.
+@export("dohyo_ask")
+pub fn ask(text: [u8], mut out: [u8]) -> u32 {
+    let a = answer(text)
+    if a.len() <= out.len() {
+        let v = a.view_of()
+        for i in 0..v.len() { out[i] = v[i] }
+    }
+    a.len().to_u32()
+}
+
+test "домашняя версия: вход, миссия и сохранение проходят через один вызов" {
+    let first = answer(std.bytes.of_str(std.json.encode(Ask { path: "/api/join", body: "{\"name\":\"Аня\"}" }))[..]).to_str()?
+    assert first.starts_with("{\"status\":200")
+    assert first.contains("\"name\":\"Аня\"")
+    let lost = answer(std.bytes.of_str(std.json.encode(Ask { path: "/api/arena" }))[..]).to_str()?
+    assert lost.starts_with("{\"status\":404")
+}

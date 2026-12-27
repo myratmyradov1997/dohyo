@@ -1,7 +1,7 @@
 // Страница ученика: миссии, лестница, арена, турнир.
 "use strict";
 
-const TABS = [["missions", "Миссии"], ["ladder", "Лестница"], ["friends", "Арена"], ["cup", "Турнир"]];
+const TABS = [["missions", "Миссии"], ["ladder", "Лестница"], ...(window.HOME ? [] : [["friends", "Арена"], ["cup", "Турнир"]])];
 const state = { meta: null, me: null, tab: "missions", task: 0, foe: 0, friend: 0, gear: 1, slots: {}, run: null, busy: false };
 let ring, show, editor, cupTimer;
 
@@ -13,13 +13,14 @@ const slot = () => state.tab === "missions" ? "m" + state.task : "robot";
 function gate() {
   $("#gate").hidden = false; $("#app").hidden = true;
   const form = $(".gate-form"), say = $(".say", form);
+  form.name.value = store.get("name", "");
   form.group.value = store.get("group", "");
   form.name.focus();
   form.onsubmit = async e => {
     e.preventDefault(); say.textContent = "";
     try {
       const me = await api("/api/join", { name: form.name.value, group: form.group.value, pass: form.pass.value });
-      store.set("group", me.group); store.set("token", me.token);
+      store.set("group", me.group); store.set("name", me.name); store.set("token", me.token);
       enter(me);
     } catch (err) {
       say.textContent = err.message;
@@ -48,6 +49,8 @@ function enter(me) {
   state.task = at < 0 ? 0 : at;
   state.foe = Math.min(me.rank, state.meta.bots.length - 1);
   $("#who").replaceChildren(h("b", {}, me.name), me.group ? ` ${me.group}` : "", h("span", { title: "С этим кодом можно продолжить на другом компьютере" }, `код ${me.pass}`));
+  $("#who").append(window.HOME ? "" : h("a", { href: "/home", download: "Дохё дома.html", title: "Миссии и лестница в одном файле, работает без интернета" }, "Скачать для дома"));
+  if (window.HOME) $("#who span").remove();
   if (!editor) build();
   const [tab, n] = location.hash.slice(1).split("/");
   open(TABS.some(t => t[0] === tab) ? tab : at < 0 ? "ladder" : "missions", n);
@@ -150,8 +153,22 @@ function ladderBrief() {
     }, h("small", {}, x.rank), h("b", {}, x.name))).reverse()),
     h("h2", {}, b.name, h("small", {}, b.rank)),
     h("div", { class: "text" }, h("p", {}, b.about), h("p", {}, `Передача: ${GEARS[b.gear].toLowerCase()}. Чтобы пройти дальше, выиграй серию из пяти раундов.`)),
-    me.ladder[state.foe] === 2 && h("div", { class: "links" }, h("button", { class: "link", onclick: readBot }, "Посмотреть его программу")),
+    h("div", { class: "links" },
+      me.ladder[state.foe] === 2 && h("button", { class: "link", onclick: readBot }, "Посмотреть его программу"),
+      window.HOME && h("button", { class: "link", onclick: takeAway }, "Сохранить робота для турнира")),
   ].filter(Boolean);
+}
+
+// Дома турнира нет: робота сохраняют в файл и приносят учителю.
+function takeAway() {
+  const d = $("#secret"), name = h("input", { maxLength: 24, value: store.get("robot", ""), placeholder: "Имя робота", "aria-label": "Имя робота" });
+  d.replaceChildren(h("h2", {}, "Робот для турнира"), h("p", {}, "Сохрани файл и передай учителю. В нём твоя программа, имя и передача."),
+    h("form", { class: "send", onsubmit: e => {
+      e.preventDefault();
+      const robot = name.value.trim() || state.me.name; store.set("robot", robot);
+      save(`${robot}.py`, robotFile({ name: state.me.name, group: state.me.group, robot, gear: state.gear, code: editor.value })); d.close();
+    } }, name, h("button", { class: "go small" }, "Сохранить файл")));
+  d.showModal();
 }
 
 async function readBot() {
@@ -288,7 +305,7 @@ function verdict() {
   if (r.won && r.bot != null) {
     brief();
     const top = r.bot === state.meta.bots.length - 1;
-    box.replaceChildren(h("b", {}, top ? `Ты ёкодзуна! ${total}` : `Победа ${total}. Твой разряд: ${state.meta.bots[r.bot].rank}`), top ? next("На арену", () => open("friends")) : next("Следующий соперник", () => open("ladder", r.bot + 2)));
+    box.replaceChildren(h("b", {}, top ? `Ты ёкодзуна! ${total}` : `Победа ${total}. Твой разряд: ${state.meta.bots[r.bot].rank}`), top ? next(window.HOME ? "Сохранить робота" : "На арену", () => window.HOME ? takeAway() : open("friends")) : next("Следующий соперник", () => open("ladder", r.bot + 2)));
   } else box.replaceChildren(h("b", {}, r.won ? `Победа ${total}` : r.a === r.b ? `Ничья ${total}` : `Поражение ${total}`));
 }
 
@@ -330,7 +347,7 @@ function words() {
     return [h("dt", {}, h("button", { onclick: () => { $("#words").close(); editor.insert(call.replace(/\(.*\)/, m => m === "()" ? "()" : "()")); } }, call)), h("dd", {}, rest.join(" — "))];
   }))];
   $("#words").replaceChildren(
-    h("header", {}, h("h2", {}, "Команды робота"), h("a", { href: "/cheatsheet", target: "_blank" }, "Версия для печати"), h("button", { class: "quiet", onclick: () => $("#words").close() }, "Закрыть")),
+    h("header", {}, h("h2", {}, "Команды робота"), !window.HOME && h("a", { href: "/cheatsheet", target: "_blank" }, "Версия для печати"), h("button", { class: "quiet", onclick: () => $("#words").close() }, "Закрыть")),
     h("p", {}, "Нажми на команду, и она появится в программе."),
     ...group("Робот", "robot"), ...group("Из Python", ""), ...group("import random", "random"), ...group("import math", "math"));
 }

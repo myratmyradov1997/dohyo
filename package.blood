@@ -2,6 +2,7 @@ Package {
     name: "dohyo"
     version: "0.1.0"
     entry: "dohyo.main"
+    ffi: Ffi { symbols: ["dohyo_ask"] }
     toolchain: "0.0.25"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

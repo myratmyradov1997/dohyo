@@ -25,6 +25,11 @@ function rich(text) {
 class Refused extends Error { constructor(status, why) { super(why); this.status = status; } }
 
 async function api(path, body, headers = {}) {
+  if (window.HOME) {
+    const r = await window.HOME.ask(path, body, headers["X-Token"]), data = JSON.parse(r.text);
+    if (r.status !== 200) throw new Refused(r.status, data.why);
+    return data;
+  }
   let res;
   try {
     res = await fetch(path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
@@ -49,6 +54,24 @@ const store = {
   get(k, d = null) { try { return JSON.parse(localStorage.getItem("dohyo." + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem("dohyo." + k, JSON.stringify(v)); } catch {} },
 };
+
+function save(name, text, type = "text/plain;charset=utf-8") {
+  const a = h("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+
+// Робот в файле — это обычная программа, а в первой строке подписано, чей он.
+const FILE_HEAD = "# Дохё";
+function robotFile(r) { const t = s => String(s).replaceAll("|", " "); return `${FILE_HEAD} | имя: ${t(r.name)} | класс: ${t(r.group)} | робот: ${t(r.robot)} | передача: ${r.gear}\n${r.code}`; }
+function readRobot(text, fileName) {
+  text = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const first = text.split("\n", 1)[0], r = { name: fileName.replace(/\.[^.]*$/, ""), group: "", robot: "", gear: 1, code: text, above: 0 };
+  if (first.startsWith(FILE_HEAD)) {
+    const get = k => first.match(new RegExp(`${k}: ([^|]*)`))?.[1].trim() || "";
+    Object.assign(r, { name: get("имя") || r.name, group: get("класс"), robot: get("робот"), gear: Number(get("передача")) || 0, code: text.slice(first.length + 1), above: 1 });
+  }
+  return r;
+}
 
 function plural(n, one, few, many) {
   const a = n % 10, b = n % 100;

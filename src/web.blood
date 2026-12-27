@@ -17,7 +17,7 @@ struct WordInfo { name: str, home: str, help: str }
 struct Meta { missions: Vec<MissionInfo>, bots: Vec<BotInfo>, words: Vec<WordInfo>, ring: f64, white: f64, half: f64, mark: f64, version: str }
 
 /// Всё неизменное, что нужно странице при загрузке.
-fn meta() -> str {
+pub fn meta() -> str {
     let missions: Vec<MissionInfo> = []
     for i in 0..dohyo.sim.MISSIONS.len() {
         let m = dohyo.sim.MISSIONS[i]
@@ -46,7 +46,7 @@ fn raw(move bytes: std.bytes.Bytes) -> http.Response {
 }
 
 @derive(std.Json)
-struct Refusal { why: str }
+pub struct Refusal { why: str }
 
 fn refuse(status: u16, why: str) -> http.Response {
     http.Response.text(status, std.json.encode(Refusal { why: why.clone() })).with_content_type(JSON)
@@ -66,6 +66,7 @@ const R_CUP: u32 = 110
 const R_CUP_TAPE: u32 = 111
 const R_DEMO: u32 = 112
 const R_JOURNAL: u32 = 126
+const R_IMPORT: u32 = 127
 const R_CLASS: u32 = 120
 const R_PUPIL: u32 = 121
 const R_REMOVE: u32 = 122
@@ -93,6 +94,7 @@ pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, move 
         b.add(.Get, "/api/demo", R_DEMO)?
         b.add(.Get, "/api/journal", R_JOURNAL)?
         b.add(.Get, "/api/class", R_CLASS)?
+        b.add(.Post, "/api/import", R_IMPORT)?
         b.add(.Get, "/api/class/{id}", R_PUPIL)?
         b.add(.Post, "/api/class/{id}/remove", R_REMOVE)?
         b.add(.Post, "/api/cup/start", R_CUP_START)?
@@ -119,7 +121,7 @@ pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, move 
 }
 
 /// Бой для страницы входа: два сильных соперника из лестницы.
-fn demo() -> std.bytes.Bytes fails { dohyo.py.Oops } {
+pub fn demo() -> std.bytes.Bytes fails { dohyo.py.Oops } {
     dohyo.sim.record_round(dohyo.sim.bot_fighter(7)?, dohyo.sim.bot_fighter(9)?, 5, 2).1
 }
 
@@ -162,6 +164,7 @@ fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { doh
         R_DEMO => raw(demo() ?? fail dohyo.hall.No { status: 500, why: "Показательный бой не состоялся." }),
         R_CLASS => json(h.class()),
         R_PUPIL => json(h.pupil_code(number(req, 0)?)?),
+        R_IMPORT => json(h.bring(body<dohyo.hall.ImportIn>(req)?)?),
         R_REMOVE => { h.remove(number(req, 0)?); json("{}") },
         R_CUP_START => { h.start_cup(body<dohyo.hall.CupIn>(req)?)?; json("{}") },
         R_CUP_NEXT => { h.cup.reveal(); json(h.cup_state(true)) },

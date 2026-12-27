@@ -390,6 +390,44 @@ pub fn Hall.submit(mut h: Hall, token: str, q: RunIn) -> str fails { No } {
 }
 
 @derive(std.Json)
+pub struct ImportIn { name: str, group: str = "", robot: str = "", gear: u64 = 1, code: str }
+
+@derive(std.Json)
+struct Imported { ok: bool, name: str, robot: str, replaced: bool }
+
+/// Робот из файла: учитель ставит его на арену за ученика, который писал программу дома или без сети.
+pub fn Hall.bring(mut h: Hall, q: ImportIn) -> str fails { No } {
+    let name = tidy(q.name)
+    let group = tidy(q.group)
+    if name.len() == 0 { fail no(400, "В файле не указано имя.") }
+    if q.code.len() > dohyo.py.MAX_SOURCE { fail no(400, "Программа слишком длинная.") }
+    try { let _ = dohyo.py.compile(q.code)? } catch {
+        dohyo.py.Oops { line, col, msg } => return broken(dohyo.py.Oops { line, col, msg }),
+    }
+    let at: Option<u64> = .None
+    for i in 0..h.players.len() { if same(h.players[i].name, name) && same(h.players[i].group, group) { at = .Some(i) } }
+    let i = at ?? {
+        if h.players.len() >= 400 { fail no(400, "Слишком много участников.") }
+        let p = Player { id: h.next_id, name: name.clone(), group, token: h.token(), pass: h.digits(), seen: h.now }
+        p.pad()
+        h.next_id += 1
+        h.players.push(p)
+        h.players.len() - 1
+    }
+    let robot = tidy(q.robot)
+    if robot.len() == 0 { robot = name.clone() }
+    let gear = std.num.min(q.gear, 2)
+    let replaced = h.players[i].sent.len() > 0
+    h.players[i].keep("robot", q.code, gear)
+    h.players[i].robot = robot.clone()
+    h.players[i].sent = q.code.clone()
+    h.players[i].sent_gear = gear
+    h.dirty = true
+    h.note(i, "арена", robot, "из файла", "", 0.0, RunIn { code: q.code.clone(), gear })
+    std.json.encode(Imported { ok: true, name, robot, replaced })
+}
+
+@derive(std.Json)
 struct Arena { id: u64, name: str, group: str, robot: str, rank: u64, gear: u64 }
 
 pub fn Hall.arena(h: Hall) -> str {
@@ -551,6 +589,16 @@ test "лестница открывается по порядку, код соп
     assert out.contains("\"won\":true")
     assert h.players[0].rank() == 1
     assert h.bot_code(me.token, 0)?.contains("stop()")
+}
+
+test "робот из файла попадает на арену, повторный файл его обновляет" {
+    let h = ready_hall()
+    let _ = h.bring(ImportIn { name: "Аня", group: "7А", robot: "Молния", code: "forward(100)\n" })?
+    let _ = h.bring(ImportIn { name: "аня", group: "7а", robot: "Гроза", gear: 9, code: "back(100)\n" })?
+    assert h.players.len() == 1
+    assert h.players[0].robot == "Гроза" && h.players[0].sent_gear == 2
+    assert h.bring(ImportIn { name: "Боря", code: "while True\n" })?.contains("двоеточие")
+    assert h.players.len() == 1
 }
 
 test "сохранение и восстановление" {
