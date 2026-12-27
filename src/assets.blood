@@ -3,7 +3,1537 @@ namespace dohyo.web
 
 pub struct Page { path: str, kind: str, text: str }
 
-pub const PAGES: [Page; 1] = [
-    Page { path: "/", kind: "text/html; charset=utf-8", text: r###"<!doctype html><title>x</title><b style="color:#fff">ок "#ff0" "##"</b>
-"### },
+pub const PAGES: [Page; 15] = [
+    Page { path: "/app.js", kind: "text/javascript; charset=utf-8", text: r##"// Страница ученика: миссии, лестница, арена, турнир.
+"use strict";
+
+const TABS = [["missions", "Миссии"], ["ladder", "Лестница"], ["friends", "Арена"], ["cup", "Турнир"]];
+const state = { meta: null, me: null, tab: "missions", task: 0, foe: 0, friend: 0, gear: 1, slots: {}, run: null, busy: false };
+let ring, show, editor, cupTimer;
+
+const headers = () => ({ "X-Token": state.me?.token || "" });
+const slot = () => state.tab === "missions" ? "m" + state.task : "robot";
+
+// ---- вход ----
+
+function gate() {
+  $("#gate").hidden = false; $("#app").hidden = true;
+  const form = $(".gate-form"), say = $(".say", form);
+  form.group.value = store.get("group", "");
+  form.name.focus();
+  form.onsubmit = async e => {
+    e.preventDefault(); say.textContent = "";
+    try {
+      const me = await api("/api/join", { name: form.name.value, group: form.group.value, pass: form.pass.value });
+      store.set("group", me.group); store.set("token", me.token);
+      enter(me);
+    } catch (err) {
+      say.textContent = err.message;
+      if (err.status === 409 || err.status === 403) { $(".pass", form).hidden = false; form.pass.focus(); }
+    }
+  };
+  demo();
+}
+
+// На входе крутится настоящий бой двух соперников из лестницы.
+async function demo() {
+  const canvas = $("#demo"), r = new Ring(canvas, state.meta), s = new Show(r);
+  r.rays = [true, true];
+  try { s.load(await api("/api/demo")); s.onend = () => setTimeout(() => $("#gate").hidden || s.load(s.tape), 1500); } catch {}
+}
+
+function enter(me) {
+  state.me = me;
+  $("#gate").hidden = true; $("#app").hidden = false;
+  const local = store.get("slots." + me.id, {});
+  state.slots = Object.fromEntries(me.slots.map(s => [s.key, s.code]));
+  Object.assign(state.slots, local);
+  const saved = me.slots.find(s => s.key === "robot");
+  state.gear = store.get("gear." + me.id, saved ? saved.gear : 1);
+  const at = me.missions.findIndex(x => x !== 2);
+  state.task = at < 0 ? 0 : at;
+  state.foe = Math.min(me.rank, state.meta.bots.length - 1);
+  $("#who").replaceChildren(h("b", {}, me.name), me.group ? ` ${me.group}` : "", h("span", { title: "С этим кодом можно продолжить на другом компьютере" }, `код ${me.pass}`));
+  if (!editor) build();
+  const [tab, n] = location.hash.slice(1).split("/");
+  open(TABS.some(t => t[0] === tab) ? tab : at < 0 ? "ladder" : "missions", n);
+}
+
+function build() {
+  editor = new Editor($("#code"), state.meta.words);
+  ring = new Ring($("#ring"), state.meta);
+  show = new Show(ring);
+  let timer;
+  editor.onchange = code => {
+    state.slots[slot()] = code; store.set("slots." + state.me.id, state.slots);
+    clearTimeout(timer); timer = setTimeout(check, 600);
+  };
+  editor.onrun = run;
+  $("#go").onclick = run;
+  $("#play").onclick = () => show.toggle();
+  $("#seek").oninput = e => { show.pause(); show.seek(+e.target.value * (show.tape?.dt || 0)); };
+  $("#speed").onclick = e => { show.speed = { 1: 0.25, 0.25: 0.5, 0.5: 2, 2: 1 }[show.speed]; e.target.textContent = String(show.speed).replace(".", ",") + "×"; };
+  show.onframe = facts; show.onend = verdict;
+  show.onstate = () => { $("#play").classList.toggle("on", show.playing); $("#play").setAttribute("aria-label", show.playing ? "Пауза" : "Играть"); };
+  $("#words-open").onclick = () => $("#words").showModal();
+  document.addEventListener("keydown", e => {
+    if (e.target.closest("textarea, input:not([type=range]), dialog, button") || !show.tape) return;
+    if (e.key === " ") { e.preventDefault(); show.toggle(); }
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); show.pause(); show.seek(show.t + (e.key === "ArrowLeft" ? -1 : 1) * show.tape.dt); }
+  });
+  words();
+  gears();
+}
+
+// ---- вкладки и задание ----
+
+function open(tab, n) {
+  state.tab = tab;
+  if (n != null && n !== "") {
+    if (tab === "missions" && state.meta.missions[+n - 1]) state.task = +n - 1;
+    if (tab === "ladder" && state.meta.bots[+n - 1] && +n - 1 <= state.me.rank) state.foe = +n - 1;
+  }
+  history.replaceState(null, "", "#" + tab + (tab === "missions" ? "/" + (state.task + 1) : tab === "ladder" ? "/" + (state.foe + 1) : ""));
+  $("#tabs").replaceChildren(...TABS.map(([id, title]) => h("button", { class: id === tab ? "on" : "", onclick: () => open(id) }, title)));
+  const cup = tab === "cup";
+  $(".desk").hidden = cup; $(".arena").hidden = cup; $("#cup").hidden = !cup;
+  clearInterval(cupTimer);
+  if (cup) { show.pause(); watchCup(); return; }
+  $("#gears").hidden = tab === "missions" && state.task < 8;
+  editor.value = state.slots[slot()] ?? starter();
+  say("");
+  brief();
+  blank();
+}
+
+function starter() {
+  if (state.tab === "missions") return state.meta.missions[state.task].starter;
+  // первая программа для лестницы — своя же из последней миссии, если она есть
+  return state.slots.m9 ?? state.slots.m8 ?? state.meta.missions[9].starter;
+}
+
+function blank() {
+  state.run = null;
+  ring.marks = state.tab === "missions" ? state.meta.missions[state.task].marks : [];
+  const m = state.meta.missions[state.task], fight = state.tab !== "missions";
+  ring.scene = fight ? [-0.24, 0, 0, 0.24, 0, Math.PI] : m.scene;
+  ring.foe = fight ? "robot" : m.foe;
+  ring.names = [state.me.name, state.tab === "ladder" ? state.meta.bots[state.foe].name : fight ? "?" : state.meta.bots[state.task === 8 ? 2 : 4].name];
+  show.load(null);
+  $("#shout").replaceChildren();
+  $("#score").replaceChildren(h("p", { class: "idle" }, state.tab === "missions" ? state.meta.missions[state.task].topic : "Пять раундов, стартовые позиции каждый раз разные"));
+  facts(0);
+}
+
+function brief() {
+  const box = $("#brief");
+  if (state.tab === "missions") box.replaceChildren(...missionBrief());
+  if (state.tab === "ladder") box.replaceChildren(...ladderBrief());
+  if (state.tab === "friends") friendsBrief(box);
+}
+
+function missionBrief() {
+  const m = state.meta.missions[state.task], hint = h("div", { class: "hint", hidden: true }, rich(m.hint));
+  return [
+    h("ol", { class: "steps" }, state.meta.missions.map((x, i) => h("li", {}, h("button", {
+      class: ["", "tried", "done"][state.me.missions[i]] + (i === state.task ? " on" : ""), title: x.title, "aria-label": `Миссия ${i + 1}. ${x.title}`, onclick: () => open("missions", i + 1),
+    }, String(i + 1))))),
+    h("h2", {}, m.title),
+    h("div", { class: "text" }, rich(m.text)),
+    h("div", { class: "links" },
+      h("button", { class: "link", onclick: () => { hint.hidden = !hint.hidden; } }, "Подсказка"),
+      h("button", { class: "link", onclick: () => { editor.value = m.starter; editor.onchange(m.starter); } }, "Вернуть заготовку")),
+    hint,
+  ];
+}
+
+// Лестница набрана как бандзукэ — афиша турнира сумо: чем выше разряд, тем крупнее имя.
+function ladderBrief() {
+  const { bots } = state.meta, me = state.me, b = bots[state.foe];
+  return [
+    h("div", { class: "banzuke" }, bots.map((x, i) => h("button", {
+      class: `r${i}` + (i === state.foe ? " on" : "") + (me.ladder[i] === 2 ? " beaten" : ""), disabled: i > me.rank, onclick: () => open("ladder", i + 1), title: i > me.rank ? "Сначала победи предыдущего" : x.rank,
+    }, h("small", {}, x.rank), h("b", {}, x.name))).reverse()),
+    h("h2", {}, b.name, h("small", {}, b.rank)),
+    h("div", { class: "text" }, h("p", {}, b.about), h("p", {}, `Передача: ${GEARS[b.gear].toLowerCase()}. Чтобы пройти дальше, выиграй серию из пяти раундов.`)),
+    me.ladder[state.foe] === 2 && h("div", { class: "links" }, h("button", { class: "link", onclick: readBot }, "Посмотреть его программу")),
+  ].filter(Boolean);
+}
+
+async function readBot() {
+  try {
+    const code = await api("/api/bot/" + state.foe, undefined, headers()), d = $("#secret");
+    d.replaceChildren(h("h2", {}, "Программа: " + state.meta.bots[state.foe].name), h("pre", {}, code), h("button", { class: "go", onclick: () => d.close() }, "Закрыть"));
+    d.showModal();
+  } catch (e) { say(e.message, "bad"); }
+}
+
+async function friendsBrief(box) {
+  const me = state.me, name = h("input", { maxLength: 24, value: me.robot || "", placeholder: "Имя робота", "aria-label": "Имя робота" });
+  const list = h("div", { class: "friends" }, h("p", {}, "Загружаю…"));
+  box.replaceChildren(
+    h("h2", {}, "Арена"),
+    h("div", { class: "text" }, h("p", {}, "Отправь робота сюда, и он попадёт в турнир, а одноклассники смогут вызвать его на бой. Код робота никто не увидит. Улучшил программу — отправь ещё раз.")),
+    h("form", { class: "send", onsubmit: e => { e.preventDefault(); send(name.value); } }, name, h("button", { class: "go small" }, me.sent ? "Обновить робота" : "Отправить на арену")),
+    list);
+  try {
+    const all = await api("/api/arena");
+    const others = all.filter(x => x.id !== me.id).sort((a, b) => b.rank - a.rank);
+    if (!others.some(x => x.id === state.friend)) state.friend = others[0]?.id || 0;
+    const paint = () => list.replaceChildren(...(others.length ? others.map(x => h("button", { class: x.id === state.friend ? "on" : "", onclick: () => { state.friend = x.id; state.rivalName = x.robot; paint(); } },
+      h("b", {}, x.robot), h("span", {}, `${x.name}${x.group ? ", " + x.group : ""}`), h("small", {}, x.rank ? state.meta.bots[x.rank - 1].rank : "новичок"))) : [h("p", {}, "Пока здесь пусто. Твой робот может стать первым.")]));
+    paint();
+  } catch (e) { list.replaceChildren(h("p", {}, e.message)); }
+}
+
+async function send(robot) {
+  try {
+    const r = await api("/api/submit", { code: editor.value, gear: state.gear, robot }, headers());
+    if (r.ok === false) return complain(r.error);
+    state.me = { ...state.me, ...r, slots: state.me.slots };
+    say(`${r.robot} на арене.`, "good"); brief();
+  } catch (e) { say(e.message, "bad"); }
+}
+
+function gears() {
+  $("#gears").replaceChildren(...GEARS.map((g, i) => h("button", {
+    role: "radio", "aria-checked": String(i === state.gear), title: ["Быстрее всех, но толкает слабо", "Середина", "Медленная, зато толкает сильнее всех"][i],
+    onclick: () => { state.gear = i; store.set("gear." + state.me.id, i); gears(); },
+  }, g)));
+}
+
+// ---- запуск ----
+
+function say(text, kind = "") { const p = $("#say"); p.className = "say " + kind; p.replaceChildren(...rich(text).flatMap(x => [...x.childNodes])); }
+
+function complain(e) { editor.setError(e.line); say(`Строка ${e.line}: ${e.msg}`, "bad"); }
+
+async function check() {
+  try {
+    const r = await api("/api/check", { code: editor.value });
+    if (r.ok) { editor.setError(0); if ($("#say").classList.contains("bad")) say(""); } else { editor.error = r.error.line; editor.marks(); say(`Строка ${r.error.line}: ${r.error.msg}`, "bad"); }
+  } catch {}
+}
+
+async function run() {
+  if (state.busy) return;
+  state.busy = true; $("#go").disabled = true;
+  const code = editor.value, gear = state.gear;
+  try {
+    editor.setError(0); say("");
+    if (state.tab === "missions") {
+      const task = state.task, r = await api("/api/mission/" + task, { code }, headers());
+      if (!r.ok) return complain(r.error);
+      progress(r.me);
+      state.run = { kind: "mission", task, ...r };
+      ring.names = [state.me.name, state.meta.bots[task === 8 ? 2 : 4].name];
+      $("#score").replaceChildren(h("p", { class: "idle" }, state.meta.missions[task].title, r.variants > 1 ? `, расстановка ${r.variant + 1} из ${r.variants}` : ""));
+      start(r.tape);
+    } else {
+      const foe = state.tab === "ladder" ? "bot:" + state.foe : "player:" + state.friend;
+      if (state.tab === "friends" && !state.friend) return say("Пока некого вызвать: на арене нет других роботов.", "bad");
+      const r = await api("/api/fight", { code, gear, foe }, headers());
+      if (!r.ok) return complain(r.error);
+      state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
+      progress(r.me);
+      ring.names = [state.me.name, r.foe];
+      scoreboard(); start(r.tape);
+    }
+  } catch (e) {
+    say(e.message, "bad");
+    if (e.status === 401) { store.set("token", null); gate(); }
+  } finally { state.busy = false; $("#go").disabled = false; }
+}
+
+function progress(me) { state.me = { ...state.me, ...me, slots: state.me.slots }; }
+
+function start(tape) {
+  $("#shout").replaceChildren();
+  $("#seek").max = tape.frames - 1;
+  if (innerWidth < 900) $(".arena").scrollIntoView({ behavior: "smooth" });
+  show.load(tape);
+}
+
+function scoreboard() {
+  const r = state.run;
+  $("#score").replaceChildren(
+    h("div", { class: "side east" }, h("b", {}, state.me.robot || state.me.name), h("span", {}, r.rounds.map(x => star(x.winner)))),
+    h("div", { class: "rounds" }, r.rounds.map((x, i) => h("button", { class: i === r.round ? "on" : "", onclick: () => watch(i), title: REASONS[x.reason] }, String(i + 1)))),
+    h("div", { class: "side west" }, h("b", {}, r.foe), h("span", {}, r.rounds.map(x => star(x.winner, 2)))));
+}
+
+async function watch(i) {
+  const r = state.run;
+  try {
+    r.tapes[i] ??= await api("/api/replay", { code: r.code, gear: r.gear, foe: r.foeId, round: i }, headers());
+    if (state.run !== r) return;
+    r.round = i; scoreboard(); start(r.tapes[i]);
+  } catch (e) { say(e.message, "bad"); }
+}
+
+// Когда запись доиграла: чем кончилось и что делать дальше.
+function verdict() {
+  const r = state.run;
+  if (!r) return;
+  const box = $("#shout"), tape = show.tape;
+  const next = (text, go) => h("button", { class: "go", onclick: go }, text);
+  if (r.kind === "mission") {
+    if (tape.error) complain(tape.error); else say(r.say, r.passed ? "good" : "bad");
+    if (!r.passed) return;
+    brief();
+    const last = r.task === state.meta.missions.length - 1;
+    box.replaceChildren(h("b", {}, "Выполнено"), last ? next("К лестнице", () => open("ladder")) : next("Дальше", () => open("missions", r.task + 2)));
+    return;
+  }
+  const o = r.rounds[r.round], who = o.winner === 1 ? state.me.name : r.foe;
+  const text = o.winner ? `Раунд ${r.round + 1}: ${who} ${REASONS[o.reason]}` : `Раунд ${r.round + 1}: ничья, ${REASONS[o.reason]}`;
+  if (tape.error) complain(tape.error);
+  if (r.round < r.rounds.length - 1) { box.replaceChildren(h("b", {}, text), next("Следующий раунд", () => watch(r.round + 1))); return; }
+  const total = `${r.a}:${r.b}`;
+  if (r.won && r.bot != null) {
+    brief();
+    const top = r.bot === state.meta.bots.length - 1;
+    box.replaceChildren(h("b", {}, top ? `Ты ёкодзуна! ${total}` : `Победа ${total}. Твой разряд: ${state.meta.bots[r.bot].rank}`), top ? next("На арену", () => open("friends")) : next("Следующий соперник", () => open("ladder", r.bot + 2)));
+  } else box.replaceChildren(h("b", {}, r.won ? `Победа ${total}` : r.a === r.b ? `Ничья ${total}` : `Поражение ${total}`));
+}
+
+// ---- датчики, переменные и print на текущем кадре ----
+
+function facts(f) {
+  const tape = show?.tape;
+  $("#seek").value = f;
+  $("#clock").textContent = (tape ? show.t : 0).toFixed(1).replace(".", ",") + " с";
+  const p = tape?.at("a", f), far = v => p == null ? "—" : v >= 100 ? "пусто" : v + " см", yes = v => p == null ? "—" : v ? "True" : "False";
+  const rows = [["distance_left()", far(p?.left)], ["distance()", far(p?.front)], ["distance_right()", far(p?.right)],
+    ["line_left()", yes(p?.bits & 1)], ["line_right()", yes(p?.bits & 2)], ["line_back()", yes(p?.bits & 4)], ["моторы", p ? `${p.l}, ${p.r}` : "—"]];
+  pairs($("#sensors"), rows);
+  const vars = new Map();
+  if (tape) for (const [at, name, value] of tape.watch) { if (at > f) break; vars.set(name, [value, f - at < 10]); }
+  pairs($("#vars"), [...vars].map(([k, [v, hot]]) => [k, v, hot]), "Появятся, когда программа их создаст");
+  const said = tape ? tape.log.filter(l => l[0] <= show.t + 1e-6) : [], log = $("#log");
+  if (log.dataset.n !== String(said.length) || !said.length) {
+    log.dataset.n = said.length;
+    log.replaceChildren(...said.slice(-60).map(([t, text]) => h("li", {}, h("time", {}, t.toFixed(1).replace(".", ",")), text)));
+    if (!said.length) log.append(h("li", { class: "none" }, "Сюда попадёт всё, что выведет print()"));
+    log.scrollTop = log.scrollHeight;
+  }
+  if (editor) editor.setNow(tape && !tape.error && state.run && editor.value === (state.slots[slot()] ?? editor.value) ? p?.line || 0 : 0);
+  if (tape?.cuts.some(c => f >= c && f < c + 25)) { if (!$("#shout").firstChild) $("#shout").replaceChildren(h("i", {}, "Судья развёл роботов")); }
+  else if ($("#shout i")) $("#shout").replaceChildren();
+}
+
+function pairs(dl, rows, empty) {
+  if (!rows.length) { dl.replaceChildren(h("dt", { class: "none" }, empty)); return; }
+  dl.replaceChildren(...rows.flatMap(([k, v, hot]) => [h("dt", {}, k), h("dd", { class: hot ? "hot" : v === "True" ? "yes" : "" }, v)]));
+}
+
+// ---- команды ----
+
+function words() {
+  const group = (title, home) => [h("h3", {}, title), h("dl", {}, state.meta.words.filter(w => w.home === home).flatMap(w => {
+    const [call, ...rest] = w.help.split(" — ");
+    return [h("dt", {}, h("button", { onclick: () => { $("#words").close(); editor.insert(call.replace(/\(.*\)/, m => m === "()" ? "()" : "()")); } }, call)), h("dd", {}, rest.join(" — "))];
+  }))];
+  $("#words").replaceChildren(
+    h("header", {}, h("h2", {}, "Команды робота"), h("a", { href: "/cheatsheet", target: "_blank" }, "Версия для печати"), h("button", { class: "quiet", onclick: () => $("#words").close() }, "Закрыть")),
+    h("p", {}, "Нажми на команду, и она появится в программе."),
+    ...group("Робот", "robot"), ...group("Из Python", ""), ...group("import random", "random"), ...group("import math", "math"));
+}
+
+// ---- турнир ----
+
+async function watchCup() {
+  const box = $("#cup");
+  let version = -1;
+  const tick = async () => {
+    try {
+      const c = await api("/api/cup");
+      if (c.version === version) return;
+      version = c.version;
+      box.replaceChildren(...(c.stage === "idle" ? [h("h2", {}, "Турнир ещё не начался"), h("p", {}, "Его запускает учитель. Чтобы участвовать, отправь робота на арену.")] : [cupTable(c, state.me.id), cupBracket(c)]));
+    } catch (e) { box.replaceChildren(h("p", {}, e.message)); version = -1; }
+  };
+  await tick();
+  if (state.tab === "cup") cupTimer = setInterval(tick, 1000);
+}
+
+(async () => {
+  try {
+    state.meta = await api("/api/meta");
+    const token = store.get("token");
+    if (!token) return gate();
+    try { enter(await api("/api/me", undefined, { "X-Token": token })); } catch (e) { if (e.status === 401) gate(); else throw e; }
+  } catch (e) { document.body.replaceChildren(h("p", { class: "lost" }, e.message, " ", h("button", { onclick: () => location.reload() }, "Попробовать ещё раз"))); }
+})();
+"## },
+    Page { path: "/awards", kind: "text/html; charset=utf-8", text: r##"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Дохё: грамоты</title>
+<link rel="icon" href="/icon.svg">
+<style>
+@page { size: A4 landscape; margin: 0; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #e9edf3; color: #172039; font: 5.4mm/1.4 "Segoe UI", system-ui, Arial, sans-serif; }
+.sheet { width: 297mm; height: 209mm; margin: 8mm auto; background: #fff; padding: 20mm 24mm; display: grid; grid-template-columns: 1fr 78mm; column-gap: 12mm; align-content: space-between; page-break-after: always; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+h1 { font: 700 23mm/1 Bahnschrift, "DIN Alternate", "Avenir Next", "Segoe UI", sans-serif; margin: 0; }
+.place { font: 700 9mm/1.2 Bahnschrift, "DIN Alternate", "Avenir Next", "Segoe UI", sans-serif; margin: 3mm 0 0; }
+.name { font: 700 15mm/1.1 Bahnschrift, "DIN Alternate", "Avenir Next", "Segoe UI", sans-serif; margin: 0 0 3mm; overflow-wrap: anywhere; }
+p { margin: 0; } svg { width: 100%; align-self: center; grid-row: 1 / span 2; grid-column: 2; }
+.end { grid-column: 1 / -1; display: flex; justify-content: space-between; border-top: .5mm solid #172039; padding-top: 5mm; }
+.bar { text-align: center; padding: 6mm; } button { font: inherit; padding: 2mm 6mm; }
+@media print { .bar { display: none; } body { background: #fff; } .sheet { margin: 0; } }
+</style>
+</head>
+<body>
+<div class="bar"><button onclick="print()">Напечатать</button></div>
+<main></main>
+<script src="/core.js"></script>
+<script>
+"use strict";
+(async () => {
+  const pin = location.hash.slice(1) || store.get("pin", "");
+  const c = await api("/api/cup", undefined, { "X-Pin": pin }), main = $("main");
+  if (c.stage !== "over") return main.replaceChildren(h("p", { class: "bar" }, "Грамоты появятся, когда турнир закончится."));
+  const date = new Date().toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+  const art = n => `<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="#1b1d23" stroke="#172039"/><circle cx="50" cy="50" r="44" fill="none" stroke="#f3f4f6" stroke-width="5"/><text x="50" y="69" font-size="54" font-weight="700" text-anchor="middle" fill="${["#ffc53d", "#d9dde4", "#dd9a5f"][n]}" font-family="Bahnschrift, 'DIN Alternate', sans-serif">${n + 1}</text></svg>`;
+  c.podium.forEach((k, i) => {
+    const r = c.rows[k], pic = h("div"); pic.innerHTML = art(i);
+    main.append(h("section", { class: "sheet" },
+      h("div", {}, h("h1", {}, "Грамота"), h("p", { class: "place" }, `${i + 1} место в турнире роботов-сумоистов`)),
+      pic.firstChild,
+      h("div", {}, h("p", { class: "name" }, r.name), h("p", {}, `Робот «${r.robot}» выиграл в круге ${plural(r.wins, "бой", "боя", "боёв")} из ${c.rows.length - 1} и вытолкнул соперников с ринга ${plural(r.taken, "раз", "раза", "раз")}.`)),
+      h("div", { class: "end" }, h("span", {}, [c.group, date].filter(Boolean).join(", ")), h("span", {}, "Учитель ______________________"))));
+  });
+})();
+</script>
+</body>
+</html>
+"## },
+    Page { path: "/cheatsheet", kind: "text/html; charset=utf-8", text: r##"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Дохё: шпаргалка</title>
+<link rel="icon" href="/icon.svg">
+<style>
+@page { size: A4; margin: 11mm; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 190mm; padding: 6mm 0; color: #172039; background: #fff; font: 10.4pt/1.32 "Segoe UI", system-ui, Arial, sans-serif; }
+h1, h2 { font-family: Bahnschrift, "DIN Alternate", "Avenir Next", "Segoe UI", sans-serif; line-height: 1.1; margin: 0; }
+h1 { font-size: 24pt; } h2 { font-size: 13pt; margin: 4mm 0 1.5mm; }
+main { display: grid; grid-template-columns: 1.12fr 1fr; column-gap: 9mm; }
+dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: .8mm 3mm; } dd { margin: 0; }
+code, pre { font-family: Consolas, Menlo, monospace; font-size: 9.4pt; } dt code { font-weight: 700; }
+pre { background: #eef1f6; margin: 0; padding: 2.5mm 3mm; border-radius: 2mm; line-height: 1.35; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+p { margin: 1mm 0; } svg { width: 100%; max-height: 62mm; } button { float: right; font: inherit; padding: 1mm 4mm; }
+@media print { button { display: none; } body { padding: 0; } }
+@media (max-width: 700px) { body { padding: 1rem; } main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<button onclick="print()">Напечатать</button>
+<h1>Шпаргалка сумоиста</h1>
+<main>
+<div>
+<svg viewBox="-22 0 244 104" font-family="Consolas, Menlo, monospace" font-size="7">
+<g stroke="#b97a00" stroke-width="1.2" stroke-dasharray="3 2"><path d="M100 48V6M118 50L152 15M82 50L48 15"/></g>
+<rect x="82" y="50" width="36" height="36" rx="3" fill="#d63a24"/><rect x="82" y="47" width="36" height="5" fill="#8b95a9"/>
+<rect x="77" y="57" width="6" height="18" fill="#172039"/><rect x="117" y="57" width="6" height="18" fill="#172039"/>
+<g fill="#fff"><circle cx="87" cy="57" r="2"/><circle cx="113" cy="57" r="2"/><circle cx="100" cy="82" r="2"/></g>
+<g fill="#172039"><text x="104" y="11">distance()</text><text x="155" y="18">distance_right()</text><text x="45" y="18" text-anchor="end">distance_left()</text>
+<text x="72" y="55" text-anchor="end">line_left()</text><text x="128" y="55">line_right()</text><text x="100" y="98" text-anchor="middle">line_back()</text>
+<text x="72" y="70" text-anchor="end">левый мотор</text><text x="128" y="70">правый мотор</text></g>
+</svg>
+<h2>Команды робота</h2><dl id="robot"></dl>
+</div>
+<div>
+<h2>Запомнить надолго</h2>
+<p><code>wait()</code> ждёт, а моторы работают. Пока программа ждёт, датчики она не проверяет.</p>
+<p><code>distance()</code> возвращает 100, если впереди пусто.</p>
+<p>Мощность бывает от −100 до 100.</p>
+<h2>Повторять всегда</h2><pre>while True:
+    forward(60)</pre>
+<h2>Выбирать</h2><pre>if line_left():
+    back(80)
+    wait(0.3)
+elif distance() &lt; 80:
+    forward(100)
+else:
+    right(40)</pre>
+<h2>Повторить 4 раза</h2><pre>for i in range(4):
+    print(i)</pre>
+<h2>Своя команда</h2><pre>def escape():
+    back(100)
+    wait(0.2)
+
+escape()</pre>
+<h2>Список</h2><pre>data = []
+data.append(distance())
+print(min(data))</pre>
+<h2>Если не работает</h2>
+<p>Двоеточие стоит в конце <code>if</code>, <code>while</code>, <code>for</code>, <code>def</code>?</p>
+<p>Строки внутри сдвинуты на 4 пробела?</p>
+<p>После имени команды есть скобки: <code>stop()</code>?</p>
+<p>Сравнение пишется двумя знаками: <code>==</code>?</p>
+</div>
+</main>
+<script src="/core.js"></script>
+<script>
+"use strict";
+api("/api/meta").then(m => $("#robot").append(...m.words.filter(w => w.home === "robot").flatMap(w => {
+  const [call, ...rest] = w.help.split(" — ");
+  return [h("dt", {}, h("code", {}, call)), h("dd", {}, rest.join(" — "))];
+})));
+</script>
+</body>
+</html>
+"## },
+    Page { path: "/core.js", kind: "text/javascript; charset=utf-8", text: r#"// Общее для всех страниц: создание элементов, запросы, мелкие надписи.
+"use strict";
+
+const $ = (q, root = document) => root.querySelector(q);
+
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v;
+    else if (k in el && k !== "list") el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat(9).filter(x => x != null && x !== false));
+  return el;
+}
+
+// Текст с `кодом` в обратных кавычках и переводами строк — в элементы, без разметки из строки.
+function rich(text) {
+  return text.split("\n").map(line => h("p", {}, line.split("`").map((part, i) => i % 2 ? h("code", {}, part) : part)));
+}
+
+class Refused extends Error { constructor(status, why) { super(why); this.status = status; } }
+
+async function api(path, body, headers = {}) {
+  let res;
+  try {
+    res = await fetch(path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
+  } catch { throw new Refused(0, "Сервер не отвечает. Проверь, что ноутбук учителя включён и ты в той же сети."); }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Refused(res.status, data?.why || `Ошибка ${res.status}`);
+  return data;
+}
+
+const GEARS = ["Быстрая", "Обычная", "Силовая"];
+const REASONS = {
+  out: "вытолкнул с ринга", both: "упали оба", still: "оба стоят", clinch: "упёрлись друг в друга", points: "выиграл по решению судьи", time: "время вышло", goal: "выполнено", fail: "не выполнено",
+};
+
+// Итоги раундов, как в таблицах сумо: белый круг — победа, чёрный — поражение, треугольник — ничья.
+function star(winner, side = 1) {
+  const kind = winner === 0 ? "draw" : winner === side ? "win" : "loss";
+  return h("i", { class: "star " + kind, title: { draw: "ничья", win: "победа", loss: "поражение" }[kind] });
+}
+
+const store = {
+  get(k, d = null) { try { return JSON.parse(localStorage.getItem("dohyo." + k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("dohyo." + k, JSON.stringify(v)); } catch {} },
+};
+
+function plural(n, one, few, many) {
+  const a = n % 10, b = n % 100;
+  return `${n} ${b > 10 && b < 20 ? many : a === 1 ? one : a > 1 && a < 5 ? few : many}`;
+}
+"# },
+    Page { path: "/cup.js", kind: "text/javascript; charset=utf-8", text: r#"// Таблица круга и сетка плей-офф: одинаковые у учеников и на большом экране.
+"use strict";
+
+function cupTable(c, mine = 0) {
+  const hot = new Set(c.last.flatMap(([a, b]) => c.stage === "circle" ? [a, b] : []));
+  const through = c.rows.length >= 8 ? 8 : c.rows.length >= 4 ? 4 : 2;
+  return h("div", { class: "table" },
+    h("h2", {}, c.stage === "circle" ? "Каждый с каждым" : "Итоги круга", h("small", {}, c.stage === "circle" ? `бой ${c.done} из ${c.total}` : c.group || "")),
+    h("table", {},
+      h("thead", {}, h("tr", {}, ["", "Робот", "Очки", "Победы", "Ничьи", "Поражения", "Раунды"].map(t => h("th", {}, t)))),
+      h("tbody", {}, c.order.map((i, place) => {
+        const r = c.rows[i];
+        return h("tr", { class: [hot.has(i) && "hot", r.id === mine && "mine", place === through - 1 && "cut"].filter(Boolean).join(" ") },
+          h("td", {}, String(place + 1)), h("td", {}, h("b", {}, r.robot), h("small", {}, r.name)), h("td", { class: "big" }, String(r.points)),
+          h("td", {}, String(r.wins)), h("td", {}, String(r.draws)), h("td", {}, String(r.losses)), h("td", {}, `${r.taken}:${r.given}`));
+      }))));
+}
+
+function cupBracket(c) {
+  if (!c.duels.length && c.stage !== "over") return h("div", { class: "bracket" }, h("p", {}, c.stage === "playoff" ? "Плей-офф вот-вот начнётся." : "После круга лучшие роботы сойдутся в плей-офф."));
+  return h("div", { class: "bracket" },
+    c.podium.length > 0 && cupPodium(c),
+    h("h2", {}, "Плей-офф"),
+    c.duels.map((d, i) => {
+      const side = (k, won) => h("span", { class: d.known && d.winner === k ? "won" : "" }, c.rows[k].robot, h("b", {}, d.known ? String(won) : ""));
+      return h("div", { class: "duel" + (d.known ? "" : " live") }, h("small", {}, d.title, d.known ? "" : ", идёт сейчас"), side(d.a, d.won_a), side(d.b, d.won_b), d.by_place && h("em", {}, "поровну, прошёл тот, кто выше в таблице"));
+    }).reverse());
+}
+
+function cupPodium(c) {
+  return h("div", { class: "podium" }, c.podium.map((k, i) => h("div", { class: "p" + (i + 1) }, h("i", {}, String(i + 1)), h("b", {}, c.rows[k].robot), h("span", {}, c.rows[k].name))));
+}
+"# },
+    Page { path: "/editor.js", kind: "text/javascript; charset=utf-8", text: r#"// Редактор: подсветка Python, отступы, номера строк, строка с ошибкой и строка, которую робот выполняет сейчас.
+"use strict";
+
+const KEYWORDS = new Set("if elif else while for in break continue pass def return global import from as and or not is True False None".split(" "));
+const TOKEN = /(#.*)|((?:[fF])?(?:"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?))|(\b\d+(?:\.\d+)?\b)|([A-Za-z_А-Яа-яЁё][\wА-Яа-яЁё]*)|(\s+|.)/g;
+
+class Editor {
+  constructor(root, words) {
+    this.robot = new Set(words.filter(w => w.home === "robot").map(w => w.name));
+    this.other = new Set(words.filter(w => w.home !== "robot").map(w => w.name));
+    this.gutter = h("div", { class: "gutter", "aria-hidden": "true" });
+    this.back = h("div", { class: "lines", "aria-hidden": "true" });
+    this.view = h("pre", { class: "paint", "aria-hidden": "true" });
+    this.area = h("textarea", { spellcheck: false, autocapitalize: "off", autocomplete: "off", wrap: "off", "aria-label": "Программа робота" });
+    this.area.setAttribute("autocorrect", "off");
+    root.classList.add("editor");
+    root.append(this.gutter, h("div", { class: "sheet" }, this.back, this.view, this.area));
+    this.onchange = () => {}; this.onrun = () => {};
+    this.error = 0; this.now = 0;
+    this.area.addEventListener("input", () => { this.error = 0; this.now = 0; this.paint(); this.onchange(this.value); });
+    this.area.addEventListener("scroll", () => this.scroll());
+    this.area.addEventListener("keydown", e => this.key(e));
+  }
+  get value() { return this.area.value; }
+  set value(v) { this.area.value = v; this.error = 0; this.now = 0; this.paint(); this.area.scrollTop = 0; this.scroll(); }
+
+  scroll() {
+    const { scrollTop: y, scrollLeft: x } = this.area;
+    this.view.style.transform = `translate(${-x}px, ${-y}px)`;
+    this.back.style.transform = this.gutter.firstChild ? `translateY(${-y}px)` : "";
+    this.gutter.style.setProperty("--y", -y + "px");
+  }
+
+  paint() {
+    const text = this.value, lines = text.split("\n");
+    if (this.count !== lines.length) {
+      this.count = lines.length;
+      this.gutter.replaceChildren(h("div", {}, lines.map((_, i) => h("span", {}, String(i + 1)))));
+      this.back.replaceChildren(...lines.map(() => h("div")));
+    }
+    const out = document.createDocumentFragment();
+    let prev = "";
+    for (const m of text.matchAll(TOKEN)) {
+      const [all, note, str, num, name] = m;
+      let kind = note ? "note" : str ? "str" : num ? "num" : "";
+      if (name) kind = KEYWORDS.has(name) ? "key" : this.robot.has(name) && prev !== "." ? "robot" : this.other.has(name) && prev !== "." ? "lib" : prev === "def" ? "def" : "";
+      out.append(kind ? h("span", { class: "t-" + kind }, all) : all);
+      if (all.trim()) prev = all;
+    }
+    out.append("\n");
+    this.view.replaceChildren(out);
+    this.marks();
+  }
+
+  marks() {
+    const rows = this.back.children, nums = this.gutter.firstChild?.children || [];
+    for (let i = 0; i < rows.length; i++) {
+      const c = i + 1 === this.error ? "bad" : i + 1 === this.now ? "now" : "";
+      if (rows[i].className !== c) { rows[i].className = c; if (nums[i]) nums[i].className = c; }
+    }
+  }
+  setError(line) { this.error = line; this.marks(); if (line) this.reveal(line); }
+  setNow(line) { if (this.now === line) return; this.now = line; this.marks(); }
+
+  reveal(line) {
+    const lh = parseFloat(getComputedStyle(this.area).lineHeight), y = (line - 1) * lh;
+    if (y < this.area.scrollTop || y > this.area.scrollTop + this.area.clientHeight - 2 * lh) this.area.scrollTop = Math.max(0, y - this.area.clientHeight / 2);
+  }
+
+  // Вставка с сохранением истории отмены
+  insert(text) {
+    this.area.focus();
+    if (!document.execCommand("insertText", false, text)) {
+      const a = this.area; a.setRangeText(text, a.selectionStart, a.selectionEnd, "end");
+      a.dispatchEvent(new Event("input"));
+    }
+  }
+
+  key(e) {
+    const a = this.area, s = a.selectionStart, end = a.selectionEnd, v = a.value;
+    const from = v.lastIndexOf("\n", s - 1) + 1, head = v.slice(from, s);
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); this.onrun(); return; }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      let pad = head.match(/^ */)[0];
+      const code = head.replace(/#.*/, "").trimEnd();
+      if (code.endsWith(":")) pad += "    ";
+      else if (/^\s*(break|continue|pass|return)\b/.test(code)) pad = pad.slice(4);
+      this.insert("\n" + pad);
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      if (s !== end || e.shiftKey) {
+        const stop = v.indexOf("\n", Math.max(s, end - 1)), to = stop < 0 ? v.length : stop;
+        const block = v.slice(from, to), next = block.split("\n").map(l => e.shiftKey ? l.replace(/^ {1,4}/, "") : l && "    " + l).join("\n");
+        a.setSelectionRange(from, to); this.insert(next);
+        if (s !== end) a.setSelectionRange(from, from + next.length);
+        else { const at = Math.max(from, s - (block.length - next.length)); a.setSelectionRange(at, at); }
+      } else this.insert(" ".repeat(4 - head.length % 4));
+    } else if (e.key === "Backspace" && s === end && head && !head.trim() && head.length % 4 === 0 && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault(); a.setSelectionRange(s - 4, s); document.execCommand("delete") || this.insert("");
+    } else if (e.key === "Escape") a.blur();
+  }
+}
+"# },
+    Page { path: "/icon.svg", kind: "image/svg+xml", text: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#1b1d23" stroke="#f3f4f6" stroke-width="5"/><rect x="11" y="23" width="19" height="19" rx="3" fill="#e2452f"/><rect x="34" y="23" width="19" height="19" rx="3" fill="#2f7bea"/></svg>
+"## },
+    Page { path: "/", kind: "text/html; charset=utf-8", text: r#"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Дохё</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="gate" class="gate" hidden>
+  <form class="gate-form">
+    <h1>Дохё</h1>
+    <p>Напиши программу для робота-сумоиста и вытолкни соперника с ринга.</p>
+    <label>Имя <input name="name" maxlength="24" autocomplete="off" required placeholder="Например, Аня К."></label>
+    <label>Класс <input name="group" maxlength="12" autocomplete="off" placeholder="7А"></label>
+    <label class="pass" hidden>Твой код <input name="pass" maxlength="4" inputmode="numeric" autocomplete="off" placeholder="4 цифры"></label>
+    <p class="say" role="alert"></p>
+    <button class="go">Войти</button>
+  </form>
+  <canvas id="demo" aria-hidden="true"></canvas>
+</main>
+
+<div id="app" hidden>
+  <header class="bar">
+    <a class="logo" href="/">Дохё</a>
+    <nav id="tabs"></nav>
+    <button id="words-open" class="quiet">Команды</button>
+    <span id="who" class="who"></span>
+  </header>
+  <div class="work">
+    <section class="desk">
+      <div id="brief" class="brief"></div>
+      <div id="code"></div>
+      <div class="run">
+        <button id="go" class="go">Запустить</button>
+        <div id="gears" class="gears" role="radiogroup" aria-label="Передача"></div>
+        <p id="say" class="say" aria-live="polite"></p>
+      </div>
+    </section>
+    <section class="arena">
+      <div id="score" class="score"></div>
+      <div class="stage"><canvas id="ring"></canvas><div id="shout" class="shout" aria-live="polite"></div></div>
+      <div class="reel">
+        <button id="play" class="round" aria-label="Играть"></button>
+        <input id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Перемотка">
+        <output id="clock">0,0</output>
+        <button id="speed" class="quiet" title="Скорость показа">1×</button>
+      </div>
+      <div class="facts">
+        <div><h3>Датчики</h3><dl id="sensors"></dl></div>
+        <div><h3>Переменные</h3><dl id="vars"></dl></div>
+        <div><h3>print</h3><ol id="log"></ol></div>
+      </div>
+    </section>
+    <section id="cup" class="cup" hidden></section>
+  </div>
+</div>
+<dialog id="words" class="words"></dialog>
+<dialog id="secret" class="secret"></dialog>
+<script src="/core.js"></script>
+<script src="/ring.js"></script>
+<script src="/editor.js"></script>
+<script src="/cup.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
+"# },
+    Page { path: "/qr.js", kind: "text/javascript; charset=utf-8", text: r##"// QR-код адреса: байтовый режим, версии 1–5, коррекция L. Этого хватает на ссылку до 106 символов.
+"use strict";
+
+function qrMatrix(text) {
+  const data = new TextEncoder().encode(text), caps = [19, 34, 55, 80, 108], eccs = [7, 10, 15, 20, 26];
+  const v = caps.findIndex(c => data.length + 2 <= c) + 1;
+  if (!v) return null;
+  const cap = caps[v - 1], ecc = eccs[v - 1], n = 17 + 4 * v;
+  const bits = [];
+  const put = (x, k) => { for (let i = k - 1; i >= 0; i--) bits.push(x >> i & 1); };
+  put(4, 4); put(data.length, 8); data.forEach(b => put(b, 8)); put(0, Math.min(4, cap * 8 - bits.length));
+  while (bits.length % 8) bits.push(0);
+  const words = [];
+  for (let i = 0; i < bits.length; i += 8) words.push(parseInt(bits.slice(i, i + 8).join(""), 2));
+  for (let i = 0; words.length < cap; i++) words.push(i % 2 ? 17 : 236);
+
+  const exp = [], log = [];
+  for (let i = 0, x = 1; i < 255; i++) { exp[i] = x; log[x] = i; x = x << 1 ^ (x > 127 ? 285 : 0); }
+  const mul = (a, b) => a && b ? exp[(log[a] + log[b]) % 255] : 0;
+  let gen = [1];
+  for (let i = 0; i < ecc; i++) gen = [...gen, 0].map((c, j) => c ^ (j ? mul(gen[j - 1], exp[i]) : 0));
+  const rem = [...words, ...Array(ecc).fill(0)];
+  for (let i = 0; i < words.length; i++) { const f = rem[i]; gen.forEach((c, j) => { rem[i + j] ^= mul(c, f); }); }
+  const all = [...words, ...rem.slice(words.length)];
+
+  const m = Array.from({ length: n }, () => Array(n).fill(null));
+  const finder = (r, c) => { for (let i = -1; i < 8; i++) for (let j = -1; j < 8; j++) if (m[r + i]?.[c + j] !== undefined) {
+    const d = Math.max(Math.abs(i - 3), Math.abs(j - 3)); m[r + i][c + j] = d !== 2 && d < 4 ? 1 : 0; } };
+  finder(0, 0); finder(0, n - 7); finder(n - 7, 0);
+  if (v > 1) { const p = n - 7; for (let i = -2; i < 3; i++) for (let j = -2; j < 3; j++) m[p + i][p + j] = Math.max(Math.abs(i), Math.abs(j)) !== 1 ? 1 : 0; }
+  for (let i = 8; i < n - 8; i++) m[6][i] = m[i][6] = 1 - i % 2;
+  let fmt = 1 << 3 | 0, f = fmt << 10;
+  for (let i = 14; i >= 10; i--) if (f >> i & 1) f ^= 0x537 << i - 10;
+  fmt = (fmt << 10 | f) ^ 0x5412;
+  for (let i = 0; i < 15; i++) {
+    const b = fmt >> i & 1;
+    m[i < 6 ? i : i < 8 ? i + 1 : n - 15 + i][8] = b;
+    m[8][i < 8 ? n - 1 - i : i === 8 ? 7 : 14 - i] = b;
+  }
+  m[n - 8][8] = 1;
+  let k = 0;
+  for (let c = n - 1, up = true; c > 0; c -= 2, up = !up) {
+    if (c === 6) c--;
+    for (let i = 0; i < n; i++) for (const x of [c, c - 1]) {
+      const y = up ? n - 1 - i : i;
+      if (m[y][x] !== null) continue;
+      const bit = k < all.length * 8 ? all[k >> 3] >> 7 - (k & 7) & 1 : 0; k++;
+      m[y][x] = bit ^ ((y + x) % 2 === 0 ? 1 : 0);
+    }
+  }
+  return m;
+}
+
+function qrCanvas(text, px = 8) {
+  const m = qrMatrix(text), c = document.createElement("canvas");
+  if (!m) return c;
+  const n = m.length + 8; c.width = c.height = n * px;
+  const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#000";
+  m.forEach((row, y) => row.forEach((b, x) => { if (b) g.fillRect((x + 4) * px, (y + 4) * px, px, px); }));
+  return c;
+}
+"## },
+    Page { path: "/ring.js", kind: "text/javascript; charset=utf-8", text: r##"// Ринг: рисует запись раунда и проигрывает её с перемоткой.
+"use strict";
+
+const EAST = "#e2452f", WEST = "#2f7bea";
+const STRIDE = 10;
+
+class Tape {
+  constructor(raw) {
+    Object.assign(this, raw);
+    this.length = (this.frames - 1) * this.dt;
+  }
+  at(side, f) {
+    const s = this[side], i = Math.max(0, Math.min(this.frames - 1, f)) * STRIDE;
+    if (!s.length) return null;
+    return {
+      x: s[i] / 1e4, y: s[i + 1] / 1e4, a: s[i + 2] / 1e3, l: s[i + 3], r: s[i + 4],
+      front: s[i + 5], left: s[i + 6], right: s[i + 7], bits: s[i + 8], line: s[i + 9],
+    };
+  }
+  between(side, t) {
+    const f = Math.max(0, Math.min(this.frames - 1, t / this.dt)), i = Math.floor(f), k = f - i;
+    const p = this.at(side, i);
+    if (!p || k === 0 || this.cuts.includes(i + 1)) return p;
+    const q = this.at(side, i + 1);
+    return { ...p, x: p.x + (q.x - p.x) * k, y: p.y + (q.y - p.y) * k, a: p.a + (q.a - p.a) * k };
+  }
+}
+
+class Ring {
+  constructor(canvas, meta) {
+    this.canvas = canvas;
+    this.meta = meta;
+    this.marks = [];
+    this.names = ["", ""];
+    this.rays = [true, false];
+    this.redraw = () => {};
+    new ResizeObserver(() => this.redraw()).observe(canvas);
+  }
+
+  draw(tape, t) {
+    const c = this.canvas, dpr = window.devicePixelRatio || 1;
+    const size = Math.round(c.clientWidth * dpr);
+    if (!size) return;
+    if (c.width !== size) { c.width = size; c.height = size; }
+    const g = c.getContext("2d"), m = this.meta;
+    const k = size / 1.17;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, size, size);
+    g.setTransform(k, 0, 0, -k, size / 2, size / 2);
+    this.floor(g, m);
+    if (!tape) { this.targets(g, m); this.opening(g); return; }
+    const f = Math.min(tape.frames - 1, Math.floor(t / tape.dt));
+    this.targets(g, m);
+    this.trail(g, tape, "a", f, EAST);
+    if (tape.foe === "robot") this.trail(g, tape, "b", f, WEST);
+    const a = tape.between("a", t), b = tape.between("b", t);
+    if (a && this.rays[0]) this.beams(g, a, EAST);
+    if (b && tape.foe === "robot" && this.rays[1]) this.beams(g, b, WEST);
+    if (b) tape.foe === "cube" ? this.cube(g, b) : this.robot(g, b, WEST, this.names[1]);
+    if (a) this.robot(g, a, EAST, this.names[0]);
+    if (a && b) this.clash(g, tape, f, a, b);
+  }
+
+  // До запуска показываем, как всё стоит на старте.
+  opening(g) {
+    const s = this.scene;
+    if (!s) return;
+    const still = i => ({ x: s[i], y: s[i + 1], a: s[i + 2], l: 0, r: 0, bits: 0 });
+    if (s.length > 3) this.foe === "cube" ? this.cube(g, still(3)) : this.robot(g, still(3), WEST, this.names[1]);
+    this.robot(g, still(0), EAST, this.names[0]);
+  }
+
+  floor(g, m) {
+    g.beginPath(); g.arc(0, -0.012, m.ring + 0.006, 0, 7); g.fillStyle = "rgba(0,0,0,.45)"; g.fill();
+    g.beginPath(); g.arc(0, 0, m.ring, 0, 7); g.fillStyle = "#f3f4f6"; g.fill();
+    g.beginPath(); g.arc(0, 0, m.white, 0, 7); g.fillStyle = "#1b1d23"; g.fill();
+    g.fillStyle = "#5d4033";
+    g.fillRect(-0.055, -0.05, 0.01, 0.1);
+    g.fillRect(0.045, -0.05, 0.01, 0.1);
+  }
+
+  targets(g, m) {
+    this.marks.forEach(([x, y], i) => {
+      g.beginPath(); g.arc(x, y, m.mark, 0, 7);
+      g.fillStyle = "rgba(240,178,41,.16)"; g.fill();
+      g.setLineDash([0.018, 0.012]); g.lineWidth = 0.005; g.strokeStyle = "#f0b229"; g.stroke(); g.setLineDash([]);
+      if (this.marks.length > 1) this.label(g, String(i + 1), x, y, 0.06, "#f0b229");
+    });
+  }
+
+  label(g, text, x, y, size, color) {
+    g.save(); g.translate(x, y); g.scale(size / 100, -size / 100);
+    g.font = "700 100px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "central";
+    g.fillStyle = color; g.fillText(text, 0, 6); g.restore();
+  }
+
+  trail(g, tape, side, f, color) {
+    const from = Math.max(0, f - 45, ...tape.cuts.filter(c => c <= f));
+    g.lineWidth = 0.008; g.lineCap = "round"; g.strokeStyle = color;
+    for (let i = from + 1; i <= f; i += 2) {
+      const p = tape.at(side, i - 1), q = tape.at(side, Math.min(f, i + 1));
+      g.globalAlpha = 0.45 * (i - from) / (f - from + 1);
+      g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x, q.y); g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+
+  beams(g, b, color) {
+    const h = this.meta.half, sin = Math.sin(b.a), cos = Math.cos(b.a);
+    const beam = (fx, fy, turn, d) => {
+      const x = b.x + fx * cos - fy * sin, y = b.y + fx * sin + fy * cos, seen = d < 100;
+      const len = (seen ? d : 60) / 100, a = b.a + turn;
+      g.lineWidth = seen ? 0.007 : 0.004; g.strokeStyle = seen ? "#ffd84d" : color;
+      g.globalAlpha = seen ? 0.95 : 0.55;
+      if (!seen) g.setLineDash([0.012, 0.014]);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len); g.stroke();
+      g.setLineDash([]);
+      if (seen) { g.beginPath(); g.arc(x + Math.cos(a) * len, y + Math.sin(a) * len, 0.009, 0, 7); g.fillStyle = "#ffd84d"; g.fill(); }
+      g.globalAlpha = 1;
+    };
+    beam(h, 0, 0, b.front); beam(h, h, 0.8, b.left); beam(h, -h, -0.8, b.right);
+  }
+
+  // Робот за краем ринга проваливается: становится меньше и темнее.
+  sink(b) { return Math.max(0.55, 1 - Math.max(0, Math.hypot(b.x, b.y) - this.meta.ring) * 3); }
+
+  robot(g, b, color, name) {
+    const h = this.meta.half, s = this.sink(b);
+    g.save(); g.translate(b.x, b.y); g.scale(s, s); g.rotate(b.a); g.globalAlpha = s < 1 ? 0.35 + s * 0.6 : 1;
+    g.fillStyle = "rgba(0,0,0,.4)"; g.beginPath(); g.roundRect(-h + 0.004, -h - 0.006, 2 * h, 2 * h, 0.014); g.fill();
+    g.fillStyle = "#0c0d10";
+    g.fillRect(-0.04, h - 0.012, 0.062, 0.02); g.fillRect(-0.04, -h - 0.008, 0.062, 0.02);
+    g.fillStyle = color; g.beginPath(); g.roundRect(-h, -h + 0.006, 2 * h - 0.014, 2 * h - 0.012, 0.013); g.fill();
+    g.fillStyle = "#d9dde4"; g.beginPath(); g.moveTo(h - 0.02, h - 0.004); g.lineTo(h, h - 0.012); g.lineTo(h, -h + 0.012); g.lineTo(h - 0.02, -h + 0.004); g.fill();
+    // мощность моторов: полоска у каждого колеса, вперёд или назад
+    const power = (y, v) => { g.fillStyle = v >= 0 ? "#8df0a8" : "#ffb35c"; g.fillRect(-0.01, y - 0.004, 0.055 * v / 100, 0.008); };
+    power(h - 0.004, b.l); power(-h + 0.004, b.r);
+    const eye = (x, y, on) => { g.beginPath(); g.arc(x, y, 0.008, 0, 7); g.fillStyle = on ? "#fff" : "#20242e"; g.fill(); };
+    eye(0.05, 0.05, b.bits & 1); eye(0.05, -0.05, b.bits & 2); eye(-0.06, 0, b.bits & 4);
+    g.restore();
+    if (name) { g.globalAlpha = s < 1 ? s : 1; this.label(g, [...name][0].toUpperCase(), b.x, b.y, 0.07 * s, "#fff"); g.globalAlpha = 1; }
+    if (b.bits & 16) this.label(g, "!", b.x, b.y + 0.12, 0.09, "#ffd84d");
+  }
+
+  cube(g, b) {
+    const h = this.meta.half * 0.8, s = this.sink(b);
+    g.save(); g.translate(b.x, b.y); g.scale(s, s); g.rotate(b.a);
+    g.fillStyle = "#c8925a"; g.fillRect(-h, -h, 2 * h, 2 * h);
+    g.strokeStyle = "#8a5c30"; g.lineWidth = 0.007; g.strokeRect(-h, -h, 2 * h, 2 * h);
+    g.beginPath(); g.moveTo(-h, -h); g.lineTo(h, h); g.moveTo(-h, h); g.lineTo(h, -h); g.stroke();
+    g.restore();
+  }
+
+  clash(g, tape, f, a, b) {
+    let since = -1;
+    for (let i = f; i > Math.max(0, f - 7); i--) {
+      if ((tape.at("a", i).bits & 8) && !(tape.at("a", i - 1).bits & 8)) { since = f - i; break; }
+    }
+    if (since < 0) return;
+    const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+    g.globalAlpha = 1 - since / 7; g.lineWidth = 0.007; g.strokeStyle = "#fff";
+    for (let i = 0; i < 6; i++) {
+      const w = i * Math.PI / 3 + 0.3, r = 0.03 + since * 0.008;
+      g.beginPath(); g.moveTo(x + Math.cos(w) * r, y + Math.sin(w) * r); g.lineTo(x + Math.cos(w) * (r + 0.03), y + Math.sin(w) * (r + 0.03)); g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+}
+
+// Проигрыватель: время, пауза, скорость. onframe(номер кадра) и onend() слушает страница.
+class Show {
+  constructor(ring) {
+    this.ring = ring; this.tape = null; this.t = 0; this.speed = 1; this.playing = false;
+    this.onframe = () => {}; this.onend = () => {}; this.onstate = () => {};
+    ring.redraw = () => ring.draw(this.tape, this.t);
+    this.step = this.step.bind(this);
+  }
+  load(raw, play = true) {
+    this.tape = raw ? new Tape(raw) : null;
+    this.t = 0; this.ended = false;
+    this.paint();
+    play && raw ? this.play() : this.pause();
+  }
+  get frame() { return this.tape ? Math.min(this.tape.frames - 1, Math.floor(this.t / this.tape.dt + 1e-6)) : 0; }
+  paint() { this.ring.draw(this.tape, this.t); this.onframe(this.frame); }
+  play() {
+    if (!this.tape) return;
+    if (this.t >= this.tape.length) this.t = 0;
+    this.playing = true; this.last = 0; this.onstate();
+    cancelAnimationFrame(this.raf); this.raf = requestAnimationFrame(this.step);
+  }
+  pause() { this.playing = false; cancelAnimationFrame(this.raf); this.onstate(); }
+  toggle() { this.playing ? this.pause() : this.play(); }
+  seek(t) { if (!this.tape) return; this.t = Math.max(0, Math.min(this.tape.length, t)); this.paint(); }
+  step(now) {
+    if (!this.playing) return;
+    if (this.last) this.t += Math.min(0.1, (now - this.last) / 1000) * this.speed;
+    this.last = now;
+    if (this.t >= this.tape.length) {
+      this.t = this.tape.length; this.paint(); this.pause();
+      if (!this.ended) { this.ended = true; this.onend(); }
+      return;
+    }
+    this.paint();
+    this.raf = requestAnimationFrame(this.step);
+  }
+}
+"## },
+    Page { path: "/screen", kind: "text/html; charset=utf-8", text: r#"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Дохё: экран</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="wall">
+<main id="wall"></main>
+<script src="/core.js"></script>
+<script src="/qr.js"></script>
+<script src="/ring.js"></script>
+<script src="/cup.js"></script>
+<script src="/screen.js"></script>
+</body>
+</html>
+"# },
+    Page { path: "/screen.js", kind: "text/javascript; charset=utf-8", text: r##"// Большой экран: адрес для входа, живая таблица круга, бои плей-офф один за другим и пьедестал.
+"use strict";
+
+let pin = location.hash.slice(1) || store.get("pin", ""), meta, cup = null, busy = false, seen = "";
+if (location.hash) { store.set("pin", pin); history.replaceState(null, "", location.pathname); }
+const secret = () => ({ "X-Pin": pin }), wall = $("#wall"), sleep = ms => new Promise(r => setTimeout(r, ms));
+let advance = null;
+
+document.addEventListener("keydown", e => {
+  if (e.key === " " && advance) { e.preventDefault(); advance(); }
+  if (e.key === "f" || e.key === "а") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+});
+
+function button(text, go) {
+  advance = () => { advance = null; go(); };
+  return h("button", { class: "go", onclick: () => advance?.() }, text, h("small", {}, "пробел"));
+}
+
+async function poll() {
+  if (busy) return;
+  try {
+    cup = await api("/api/cup", undefined, secret());
+    if (cup.stage === "idle") return lobby();
+    const key = cup.stage + cup.version;
+    if (key === seen) return;
+    seen = key;
+    if (cup.stage === "circle") wall.replaceChildren(h("div", { class: "circle" }, h("progress", { max: cup.total, value: cup.done }), fitted()));
+    if (cup.stage === "playoff") cup.duels.length ? present(cup.duels.length - 1) : wall.replaceChildren(h("div", { class: "circle" }, fitted(), h("div", { class: "foot" }, button("Начать плей-офф", next))));
+    if (cup.stage === "over") finale();
+  } catch (e) { if (!wall.firstChild) wall.replaceChildren(h("p", { class: "lost" }, e.message)); }
+}
+
+// Таблица целиком помещается на экран при любом числе роботов: подбираем размер строк.
+function fitted(height = 80) {
+  const t = cupTable(cup);
+  t.style.fontSize = `min(1em, ${(height / (cup.rows.length + 3.4) / 2.05).toFixed(3)}vh)`;
+  return t;
+}
+
+// ---- ожидание: адрес, QR-код и роботы, которые уже на арене ----
+
+async function lobby() {
+  if (!$(".lobby")) {
+    seen = "";
+    const { addresses } = await api("/api/class", undefined, secret()).catch(() => ({ addresses: [location.origin] }));
+    const canvas = h("canvas"), url = addresses[0];
+    wall.replaceChildren(h("div", { class: "lobby" },
+      h("div", {}, h("h1", {}, "Дохё"), h("p", {}, "Открой в браузере"), h("p", { class: "url" }, url.replace("http://", "")), qrCanvas(url), h("ul", { id: "ready" })),
+      canvas));
+    const ring = new Ring(canvas, meta), show = new Show(ring);
+    ring.rays = [true, true];
+    const tape = await api("/api/demo");
+    show.onend = () => setTimeout(() => canvas.isConnected && show.load(tape), 1500);
+    show.load(tape);
+  }
+  const ready = await api("/api/arena"), list = $("#ready");
+  if (list && list.childElementCount !== ready.length) list.replaceChildren(...ready.map(r => h("li", {}, r.robot)));
+}
+
+// ---- плей-офф ----
+
+async function next() {
+  try {
+    cup = await api("/api/cup/next", {}, secret());
+    seen = cup.stage + cup.version;
+    cup.stage === "over" ? finale() : await present(cup.duels.length - 1);
+  } catch (e) { wall.append(h("p", { class: "lost" }, e.message)); }
+}
+
+async function present(i) {
+  busy = true; advance = null;
+  const d = cup.duels[i], A = cup.rows[d.a], B = cup.rows[d.b];
+  const corner = (r, side) => h("div", { class: "corner " + side }, h("b", {}, r.robot), h("span", {}, r.name), h("small", {}, `${GEARS[r.gear].toLowerCase()} передача, ${cup.order.indexOf(side === "east" ? d.a : d.b) + 1}-е место в круге`), h("div", { class: "stars" }));
+  const canvas = h("canvas"), call = h("div", { class: "call" }), foot = h("div", { class: "foot" });
+  wall.replaceChildren(h("div", { class: "bout" }, h("h1", {}, d.title), corner(A, "east"), h("div", { class: "pit" }, canvas, call), corner(B, "west"), foot));
+  const ring = new Ring(canvas, meta), show = new Show(ring);
+  ring.names = [A.robot, B.robot]; ring.scene = [-0.24, 0, 0, 0.24, 0, Math.PI]; ring.foe = "robot"; ring.rays = [true, true];
+  show.load(null);
+  let skip = false;
+  foot.replaceChildren(h("button", { class: "quiet", onclick: () => { skip = true; show.playing ? show.seek(1e9) : 0; } }, "Сразу к результату"));
+  call.replaceChildren(h("b", {}, "Приготовиться"));
+  await sleep(2200);
+  for (let k = 0; k < d.rounds.length; k++) {
+    if (!canvas.isConnected) { busy = false; return; }
+    if (!skip) {
+      const tape = await api(`/api/cup/${i}/${k}`);
+      call.replaceChildren(h("i", {}, `Раунд ${k + 1}`));
+      show.speed = tape.time > 15 ? 2 : 1;
+      await new Promise(done => { show.onend = done; show.load(tape); });
+    }
+    const w = d.rounds[k].winner;
+    $(".east .stars", wall)?.append(star(w)); $(".west .stars", wall)?.append(star(w, 2));
+    if (!skip) { call.replaceChildren(h("b", {}, w ? (w === 1 ? A : B).robot : "Ничья"), ...(d.rounds[k].reason === "points" ? [h("i", {}, "решение судьи")] : [])); await sleep(1300); }
+  }
+  const W = cup.rows[d.winner];
+  call.replaceChildren(h("b", { class: "champion" }, `${W.robot} побеждает ${Math.max(d.won_a, d.won_b)}:${Math.min(d.won_a, d.won_b)}`), ...(d.by_place ? [h("i", {}, "Поровну: проходит тот, кто выше в таблице")] : []));
+  $(d.winner === d.a ? ".east" : ".west", wall)?.classList.add("winner");
+  foot.replaceChildren(button(i + 1 < cup.planned ? "Следующий бой" : "Награждение", next));
+  busy = false;
+}
+
+function finale() {
+  advance = null;
+  wall.replaceChildren(h("div", { class: "finale" }, h("h1", {}, "Победители"), cupPodium(cup), fitted(66)));
+}
+
+(async () => {
+  meta = await api("/api/meta");
+  try { await api("/api/class", undefined, secret()); } catch { wall.replaceChildren(h("p", { class: "lost" }, "Открой экран кнопкой со ", h("a", { href: "/teacher" }, "страницы учителя"), ".")); return; }
+  await poll(); setInterval(poll, 500);
+})();
+"## },
+    Page { path: "/style.css", kind: "text/css; charset=utf-8", text: r#":root {
+  --ink: #172039; --soft: #55607a; --paper: #fff; --desk: #e9edf3; --line: #cfd6e2;
+  --east: #d63a24; --west: #1f62c9; --gold: #b97a00; --good: #15803d; --bad: #c02617;
+  --night: #131a2e; --night2: #1d2742; --fog: #a9b4cc;
+  --head: Bahnschrift, "DIN Alternate", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --text: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --code: Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { font: 16px/1.45 var(--text); color: var(--ink); background: var(--desk); }
+h1, h2, h3, p, dl, ol { margin: 0; padding: 0; }
+h1, h2, h3, .logo { font-family: var(--head); font-weight: 700; line-height: 1.15; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; padding: 0; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 3px solid #f0a500; outline-offset: 2px; }
+code { font-family: var(--code); font-size: .92em; background: #eef1f6; padding: .05em .3em; border-radius: 4px; white-space: nowrap; }
+
+.go { background: var(--ink); color: #fff; font-weight: 600; padding: .6em 1.2em; border-radius: 8px; white-space: nowrap; }
+.go:hover { background: #2a3760; }
+.go:disabled { opacity: .5; }
+.go.small { padding: .5em .9em; }
+.quiet { padding: .4em .8em; border-radius: 8px; border: 1px solid currentColor; }
+.link { color: var(--west); text-decoration: underline; text-underline-offset: 3px; }
+.say { min-height: 1.45em; }
+.say.bad, .gate .say { color: var(--bad); }
+.say.good { color: var(--good); font-weight: 600; }
+
+/* вход */
+.gate { min-height: 100%; display: grid; grid-template-columns: minmax(320px, 1fr) minmax(0, 1.3fr); background: var(--night); }
+.gate-form { background: var(--paper); padding: 6vh 4vw; display: flex; flex-direction: column; gap: 1rem; justify-content: center; }
+.gate h1 { font-size: 4rem; }
+.gate label { display: grid; gap: .3rem; font-weight: 600; max-width: 22rem; }
+.gate input { padding: .65em .8em; border: 2px solid var(--line); border-radius: 8px; font-weight: 400; }
+.gate input:focus { border-color: var(--west); outline: none; }
+.gate .go { align-self: flex-start; }
+.gate canvas { width: min(56vw, 88vh); aspect-ratio: 1; place-self: center; }
+
+/* рабочее место */
+#app { height: 100%; display: flex; flex-direction: column; }
+.bar { display: flex; align-items: center; gap: 1.4rem; padding: 0 1.2rem; height: 54px; background: var(--paper); border-bottom: 1px solid var(--line); flex: none; }
+.logo { font-size: 1.5rem; color: var(--ink); text-decoration: none; }
+#tabs { display: flex; gap: .2rem; height: 100%; flex: 1; }
+#tabs button { padding: 0 .9rem; font-weight: 600; color: var(--soft); border-bottom: 3px solid transparent; }
+#tabs button:hover { color: var(--ink); }
+#tabs button.on { color: var(--ink); border-color: var(--east); }
+.who span { margin-left: .8em; color: var(--soft); }
+.work { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.desk { display: flex; flex-direction: column; min-height: 0; padding: 1rem 1.2rem; gap: .8rem; }
+.brief { display: flex; flex-direction: column; gap: .5rem; flex: none; max-height: 48%; overflow: auto; }
+.brief h2 { font-size: 1.5rem; }
+.brief h2 small { margin-left: .6em; font-size: 1rem; color: var(--soft); font-weight: 400; }
+.brief .text { max-width: 68ch; }
+.brief .text p + p { margin-top: .35rem; }
+.links { display: flex; gap: 1.2rem; }
+.hint { background: #fff6dc; border-radius: 8px; padding: .6rem .8rem; max-width: 68ch; }
+.hint code { background: #fbe7b0; }
+
+.steps { list-style: none; display: flex; gap: .55rem; padding: 6px; margin-left: -6px; }
+.steps button { width: 2.1rem; height: 2.1rem; border-radius: 50%; background: var(--paper); border: 2px solid var(--line); font-weight: 700; }
+.steps .tried { border-color: var(--gold); }
+.steps .done { background: var(--good); border-color: var(--good); color: #fff; }
+.steps .on { box-shadow: 0 0 0 2px var(--desk), 0 0 0 5px var(--ink); }
+
+/* бандзукэ: столбцы имён, сверху вниз по разряду */
+.banzuke { display: flex; align-items: stretch; background: var(--paper); border: 2px solid var(--ink); }
+.banzuke button { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: .3rem; padding: .5rem .1rem; border-left: 1px solid var(--line); font-family: var(--head); min-width: 0; }
+.banzuke button:first-child { border-left: 0; }
+.banzuke small, .banzuke b { writing-mode: vertical-rl; }
+.banzuke small { font-size: .68rem; color: var(--soft); font-family: var(--text); }
+.banzuke b { height: 7.4rem; line-height: 1; display: flex; align-items: center; }
+.banzuke .r9 { flex-grow: 1.9; } .banzuke .r9 b { font-size: 2.2rem; }
+.banzuke .r8 { flex-grow: 1.6; } .banzuke .r8 b { font-size: 1.32rem; }
+.banzuke .r7 { flex-grow: 1.4; } .banzuke .r7 b { font-size: 1.22rem; }
+.banzuke .r6 b, .banzuke .r5 b { font-size: 1.15rem; }
+.banzuke .r4 b, .banzuke .r3 b { font-size: 1.05rem; }
+.banzuke button:disabled { opacity: .38; }
+.banzuke .beaten b { color: var(--good); }
+.banzuke .on { background: var(--ink); color: #fff; }
+.banzuke .on small, .banzuke .on b { color: #fff; }
+
+.send { display: flex; gap: .6rem; }
+.send input { padding: .5em .7em; border: 2px solid var(--line); border-radius: 8px; width: 14rem; background: #fff; }
+.friends { display: grid; gap: .3rem; }
+.friends button { display: grid; grid-template-columns: 1.2fr 1.2fr auto; gap: .8rem; text-align: left; padding: .45rem .7rem; background: var(--paper); border-radius: 6px; border: 2px solid transparent; }
+.friends .on { border-color: var(--west); }
+.friends small, .friends span { color: var(--soft); }
+
+/* редактор */
+.editor { flex: 1; min-height: 160px; display: flex; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.editor:focus-within { border-color: var(--west); }
+.gutter { flex: none; width: 2.8rem; overflow: hidden; text-align: right; color: #8b95a9; background: #f5f7fa; font: 15px/22px var(--code); padding-top: 10px; }
+.gutter div { transform: translateY(var(--y, 0)); }
+.gutter span { display: block; padding-right: .7rem; }
+.gutter .bad { color: #fff; background: var(--bad); }
+.gutter .now { color: #7a4b00; font-weight: 700; }
+.sheet { position: relative; flex: 1; overflow: hidden; }
+.lines { position: absolute; inset: 10px 0 0; }
+.lines div { height: 22px; }
+.lines .bad { background: #fde3df; }
+.lines .now { background: #fff0c2; }
+.paint, .editor textarea { position: absolute; inset: 0; margin: 0; padding: 10px 12px; font: 15px/22px var(--code); white-space: pre; tab-size: 4; border: 0; }
+.paint { overflow: visible; pointer-events: none; inset: 0 auto auto 0; }
+.editor textarea { width: 100%; height: 100%; background: none; color: transparent; caret-color: var(--ink); resize: none; outline: none; overflow: auto; }
+.editor textarea::selection { background: #b9d2f7; color: transparent; }
+.t-key { color: #9b2393; font-weight: 600; } .t-robot { color: #1557b8; font-weight: 600; } .t-lib { color: #0b7285; }
+.t-num { color: #b45309; } .t-str { color: #15803d; } .t-note { color: #7b869c; } .t-def { font-weight: 700; }
+
+.run { display: flex; align-items: center; gap: .8rem; flex: none; min-height: 3rem; }
+.run .say { flex: 1; line-height: 1.3; }
+.gears { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fff; flex: none; }
+.gears button { padding: .5em .7em; font-size: .92rem; }
+.gears [aria-checked=true] { background: var(--ink); color: #fff; }
+
+/* ринг */
+.arena { background: var(--night); color: #eef1f7; display: flex; flex-direction: column; min-height: 0; padding: .8rem 1.2rem; gap: .6rem; overflow: auto; }
+.score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 1rem; min-height: 3rem; flex: none; }
+.score .idle { grid-column: 1 / -1; text-align: center; color: var(--fog); }
+.side { display: flex; flex-direction: column; gap: .3rem; font-family: var(--head); font-size: 1.15rem; min-width: 0; }
+.side b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side span { display: flex; gap: .3rem; }
+.east b { color: #ff8672; } .west b { color: #86b4ff; }
+.west { text-align: right; align-items: flex-end; }
+.star { width: .85rem; height: .85rem; border-radius: 50%; display: inline-block; }
+.star.win { background: #fff; } .star.loss { border: 2px solid var(--fog); }
+.star.draw { border-radius: 0; background: var(--fog); clip-path: polygon(50% 5%, 100% 95%, 0 95%); }
+.rounds { display: flex; gap: .25rem; }
+.rounds button { width: 1.9rem; height: 1.9rem; border-radius: 6px; background: var(--night2); font-weight: 600; }
+.rounds .on { background: #fff; color: var(--ink); }
+.stage { position: relative; flex: 1 1 auto; min-height: 220px; display: grid; place-items: center; container-type: size; }
+.stage canvas { width: min(100cqw, 100cqh); aspect-ratio: 1; }
+.shout { position: absolute; bottom: 4%; left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .8rem; pointer-events: none; }
+.shout > * { pointer-events: auto; }
+.shout b, .shout i { background: rgba(10, 14, 26, .88); padding: .5em .9em; border-radius: 8px; font: 700 1.1rem var(--head); }
+.shout .go { background: #fff; color: var(--ink); }
+.reel { display: flex; align-items: center; gap: .8rem; flex: none; }
+.reel input { flex: 1; accent-color: #fff; min-width: 0; }
+.reel output { width: 4.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.reel .quiet { border-color: #47547a; min-width: 4em; }
+.round { width: 2.4rem; height: 2.4rem; border-radius: 50%; background: #fff; flex: none; position: relative; }
+.round::before { content: ""; position: absolute; left: 37%; top: 27%; border-left: .85rem solid var(--ink); border-block: .55rem solid transparent; }
+.round.on::before { border: 0; left: 31%; top: 28%; width: .9rem; height: 1.05rem; background: linear-gradient(90deg, var(--ink) 35%, transparent 35% 65%, var(--ink) 65%); }
+.facts { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 1.2rem; flex: none; height: 11.6rem; font-size: .9rem; }
+.facts > div { min-height: 0; display: flex; flex-direction: column; gap: .3rem; }
+.facts h3 { font-size: .95rem; color: var(--fog); }
+.facts dl { display: grid; grid-template-columns: 1fr auto; gap: .05rem .6rem; font-family: var(--code); font-size: .84rem; overflow: auto; align-content: start; }
+.facts dt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facts dd { margin: 0; text-align: right; color: #ffe08a; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facts dd.yes, .facts dd.hot { background: #ffe08a; color: var(--ink); border-radius: 3px; padding: 0 .3em; }
+.facts .none { color: var(--fog); font-family: var(--text); white-space: normal; grid-column: 1 / -1; }
+#log { list-style: none; overflow: auto; font-family: var(--code); font-size: .84rem; }
+#log time { color: var(--fog); margin-right: .7em; }
+
+/* окна */
+dialog { border: 0; border-radius: 12px; padding: 1.4rem; color: var(--ink); max-width: min(52rem, 92vw); max-height: 86vh; }
+dialog::backdrop { background: rgba(12, 18, 36, .6); }
+.words header { display: flex; align-items: center; gap: 1.2rem; }
+.words h2 { flex: 1; } .words h3 { margin: 1rem 0 .4rem; }
+.words dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; }
+.words dd { margin: 0; }
+.words dt button { font-family: var(--code); color: #1557b8; background: #eef3fb; padding: .1em .5em; border-radius: 5px; }
+.secret pre { font: 15px/1.45 var(--code); background: #f5f7fa; padding: 1rem; border-radius: 8px; overflow: auto; }
+
+/* турнир */
+.cup { grid-column: 1 / -1; overflow: auto; padding: 1.4rem; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 2rem; align-content: start; }
+.table h2 small { margin-left: .7em; font: 400 1rem var(--text); color: var(--soft); }
+table { width: 100%; border-collapse: collapse; margin-top: .6rem; }
+th { text-align: left; font-weight: 600; color: var(--soft); font-size: .85rem; padding: .3rem .5rem; }
+td { padding: .4rem .5rem; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+td small { display: block; color: var(--soft); }
+td.big { font: 700 1.2em/1 var(--head); }
+tr.hot td { background: #fff0c2; } tr.mine td { background: #e1ecfd; } tr.cut td { border-bottom: 3px solid var(--east); }
+.duel { display: grid; gap: .15rem; padding: .6rem .8rem; background: var(--paper); border-radius: 8px; margin-top: .6rem; }
+.duel small, .duel em { color: var(--soft); font-style: normal; font-size: .85rem; }
+.duel span { display: flex; justify-content: space-between; }
+.duel .won { font-weight: 700; }
+.duel.live { outline: 3px solid var(--east); }
+.podium { display: grid; gap: .5rem; margin-bottom: 1.4rem; }
+.podium div { display: grid; grid-template-columns: auto 1fr; column-gap: .9rem; align-items: center; background: var(--paper); border-radius: 8px; padding: .6rem .9rem; }
+.podium i { grid-row: span 2; font: 700 2rem var(--head); color: var(--soft); }
+.podium b { font: 700 1.2rem var(--head); } .podium span { color: var(--soft); }
+.podium .p1 { background: var(--ink); color: #fff; } .podium .p1 i { color: #ffc53d; } .podium .p1 b { font-size: 1.7rem; } .podium .p1 span { color: var(--fog); }
+.lost { padding: 3rem; font-size: 1.2rem; }
+
+@media (max-width: 900px) {
+  #app, html, body { height: auto; }
+  .bar { flex-wrap: wrap; height: auto; padding: .5rem .8rem; gap: .4rem .8rem; }
+  #tabs { order: 3; flex: 1 0 100%; height: 2.6rem; overflow-x: auto; }
+  #tabs button { padding: 0 .6rem; }
+  .who { margin-left: auto; }
+  .work, .cup, .gate { grid-template-columns: minmax(0, 1fr); }
+  .brief { max-height: none; }
+  .editor { height: 340px; flex: none; }
+  .run { flex-wrap: wrap; } .run .say { flex: 1 0 100%; order: 3; }
+  .stage { aspect-ratio: 1; flex: none; }
+  .facts { grid-template-columns: 1fr 1fr; height: auto; }
+  .facts > div:last-child { grid-column: 1 / -1; }
+  .banzuke b { height: 6.4rem; } .banzuke .r9 b { font-size: 1.7rem; }
+  .gate canvas { width: 90vw; }
+}
+@media (max-width: 480px) { .steps { flex-wrap: wrap; } .gears button { padding: .5em; } }
+
+/* учитель */
+.office .grow { flex: 1; color: var(--soft); }
+.office main { padding: 1.2rem; display: grid; gap: 1.2rem; max-width: 1500px; margin: 0 auto; }
+.address b { font-size: 1.25rem; font-family: var(--head); }
+.ask { max-width: 24rem; display: grid; gap: .8rem; margin: 10vh auto; }
+.ask input { font-size: 1.6rem; padding: .4em .6em; border: 2px solid var(--line); border-radius: 8px; }
+.ask .go { justify-self: start; }
+.tools, .row { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; }
+.chips { display: flex; flex-wrap: wrap; gap: .3rem; flex: 1; }
+.chips button { padding: .4em .9em; border-radius: 8px; background: var(--paper); }
+.chips .on { background: var(--ink); color: #fff; }
+a.quiet { color: inherit; text-decoration: none; }
+.cupbox { background: var(--paper); border-radius: 10px; padding: 1rem 1.2rem; display: grid; gap: .7rem; }
+.cupbox h2 small { margin-left: .7em; font: 400 1rem var(--text); color: var(--soft); }
+.scroll { overflow-x: auto; background: var(--paper); border-radius: 10px; padding: .4rem 1rem 1rem; }
+.class .n { text-align: center; padding-inline: .2rem; }
+.class .code { font-family: var(--code); }
+.class em { display: block; font-style: normal; color: var(--bad); font-weight: 600; font-size: .9rem; }
+.class .stuck td:first-child { box-shadow: inset 4px 0 var(--bad); }
+.cell { display: inline-grid; place-items: center; width: 2.1rem; height: 1.8rem; border-radius: 5px; background: #eef1f6; font-style: normal; font-size: .9rem; font-weight: 600; }
+.cell.tried { background: #ffd97a; } .cell.done { background: var(--good); color: #fff; }
+.legend, .empty { color: var(--soft); } .empty { font-size: 1.15rem; padding: 2rem 0; }
+.danger { color: var(--bad); }
+.secret summary { cursor: pointer; font-weight: 600; padding: .4rem 0; } .secret .row { margin-top: 1rem; } .secret { min-width: min(40rem, 90vw); }
+
+/* большой экран */
+.wall { background: var(--night); color: #fff; overflow: hidden; font-size: clamp(16px, 1.35vw, 30px); }
+.wall main { height: 100vh; }
+.wall h1 { font-size: 2.6em; } .wall small, .wall th { color: var(--fog); } .wall td { border-color: #2c3860; }
+.wall a { color: #86b4ff; }
+.wall .go { background: #fff; color: var(--ink); } .wall .go small { margin-left: .8em; color: var(--soft); font-weight: 400; }
+.lobby { height: 100%; display: grid; grid-template-columns: 1fr auto; align-items: center; padding: 4vh 4vw; gap: 3vw; }
+.lobby h1 { font-size: 5em; } .lobby .url { font: 700 2.7em var(--head); color: #ffd84d; margin: .1em 0 .4em; white-space: nowrap; }
+.lobby div > canvas { width: 26vh; border-radius: 8px; }
+.lobby > canvas { width: 82vh; aspect-ratio: 1; }
+#ready { list-style: none; padding: 0; margin: 1em 0 0; display: flex; flex-wrap: wrap; gap: .4em; max-height: 7.5em; overflow: hidden; }
+#ready li { background: var(--night2); padding: .25em .7em; border-radius: 6px; }
+.circle { height: 100%; padding: 3vh 4vw; display: flex; flex-direction: column; gap: 1.4vh; }
+.circle progress { width: 100%; height: 8px; accent-color: #ffd84d; flex: none; }
+.circle .table { flex: 1; min-height: 0; overflow: hidden; }
+.wall td { padding: .22em .5em; line-height: 1.45; } .wall th { font-size: .8em; padding: 0 .6em; } .wall table { margin-top: .3em; } .wall .table h2 small { font-size: .7em; } .wall td small { display: inline; margin-left: .8em; } .wall tr.hot td { background: #33406b; }
+.bout { height: 100%; display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: auto 1fr auto; padding: 2.5vh 3vw; gap: 1vh 2vw; }
+.bout h1 { grid-column: 1 / -1; text-align: center; }
+.pit { position: relative; display: grid; place-items: center; } .pit canvas { width: 76vh; aspect-ratio: 1; }
+.corner { align-self: center; display: grid; gap: .5em; min-width: 0; } .corner b { font: 700 2.7em/1.05 var(--head); overflow-wrap: anywhere; } .corner span { font-size: 1.3em; }
+.corner.east b { color: #ff8672; } .corner.west { text-align: right; } .corner.west b { color: #86b4ff; }
+.corner .stars { display: flex; gap: .4em; min-height: 2em; } .corner.west .stars { justify-content: flex-end; } .corner .star { width: 1.6em; height: 1.6em; }
+.corner.winner b { color: #ffd84d; }
+.call { position: absolute; bottom: 5%; display: grid; gap: .5em; justify-items: center; } .call b, .call i { background: rgba(8, 12, 24, .9); padding: .35em .8em; border-radius: 8px; font: 700 1.6em var(--head); } .call i { font-size: 1.1em; }
+.call .champion { color: #ffd84d; font-size: 2em; }
+.foot { grid-column: 1 / -1; display: flex; justify-content: center; min-height: 3em; align-items: center; }
+.finale { height: 100%; display: grid; grid-template-columns: 1fr 1.1fr; grid-template-rows: auto 1fr; gap: 3vh 4vw; padding: 4vh 4vw; overflow: hidden; }
+.finale h1 { grid-column: 1 / -1; font-size: 3.4em; }
+.wall .podium { align-content: start; gap: .8em; } .wall .podium div { background: var(--night2); padding: .8em 1.1em; } .wall .podium i { font-size: 3em; color: #d9dde4; } .wall .podium b { font-size: 2em; }
+.wall .podium span { color: #cdd6ea; }
+.wall .podium .p1 { background: #ffd84d; color: var(--ink); } .wall .podium .p1 b { font-size: 3em; } .wall .podium .p1 i, .wall .podium .p1 span { color: var(--ink); } .wall .podium .p3 i { color: #dd9a5f; }
+"# },
+    Page { path: "/teacher", kind: "text/html; charset=utf-8", text: r#"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Дохё: учителю</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="office">
+<header class="bar"><a class="logo" href="/teacher">Дохё</a><span class="grow">Учителю</span><span id="address" class="address"></span></header>
+<main id="main"></main>
+<dialog id="card" class="secret"></dialog>
+<script src="/core.js"></script>
+<script src="/teacher.js"></script>
+</body>
+</html>
+"# },
+    Page { path: "/teacher.js", kind: "text/javascript; charset=utf-8", text: r##"// Страница учителя: кто где находится, кто застрял, турнир и журнал.
+"use strict";
+
+let pin = location.hash.slice(1) || store.get("pin", ""), meta, group = "", data, cup;
+if (location.hash) history.replaceState(null, "", location.pathname);
+const secret = () => ({ "X-Pin": pin });
+
+function ask(why = "") {
+  const input = h("input", { inputMode: "numeric", maxLength: 4, placeholder: "4 цифры", "aria-label": "Код учителя" });
+  $("#main").replaceChildren(h("form", { class: "ask", onsubmit: e => { e.preventDefault(); pin = input.value.trim(); load(); } },
+    h("h1", {}, "Код учителя"), h("p", {}, "Он напечатан в окне, где запущен сервер."), input, h("button", { class: "go" }, "Открыть"), h("p", { class: "say bad", role: "alert" }, why)));
+  input.focus();
+}
+
+async function load() {
+  try {
+    [data, cup] = await Promise.all([api("/api/class", undefined, secret()), api("/api/cup", undefined, secret())]);
+    store.set("pin", pin); paint(); return true;
+  } catch (e) { if (e.status === 403) ask(pin ? "Код не подошёл." : ""); else if ($("#note")) $("#note").textContent = e.message; else ask(e.message); return false; }
+}
+
+const STUCK = 5;
+function stuck(p) {
+  if (p.streak < STUCK) return null;
+  const k = p.streak_key, where = k[0] === "m" ? `миссия ${+k.slice(1) + 1}` : k.startsWith("lbot:") ? meta.bots[+k.slice(5)].name : "";
+  return where && `${where}: ${plural(p.streak, "неудача", "неудачи", "неудач")} подряд`;
+}
+
+function ago(s) { return s < 60 ? "сейчас" : s < 3600 ? `${Math.floor(s / 60)} мин назад` : s < 86400 ? `${Math.floor(s / 3600)} ч назад` : `${Math.floor(s / 86400)} дн. назад`; }
+
+function paint() {
+  const groups = [...new Set(data.players.map(p => p.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
+  const rows = data.players.filter(p => !group || p.group === group).sort((a, b) => a.name.localeCompare(b.name, "ru"));
+  const sent = rows.filter(p => p.sent).length, on = document.activeElement?.id;
+  $("#address").replaceChildren("Ученикам: ", h("b", {}, data.addresses[0].replace("http://", "")));
+  if ($("#main").contains(document.activeElement) && document.activeElement.matches("select, input")) return;
+  const bots = h("input", { type: "checkbox", id: "bots", checked: store.get("bots", false), onchange: e => store.set("bots", e.target.checked) });
+  $("#main").replaceChildren(
+    h("div", { class: "tools" },
+      h("div", { class: "chips" }, ["", ...groups].map(g => h("button", { class: g === group ? "on" : "", onclick: () => { group = g; paint(); } }, g || "Все классы"))),
+      h("button", { class: "quiet", onclick: journal }, "Скачать журнал попыток"),
+      h("p", { id: "note", class: "say bad", "aria-live": "polite" })),
+    h("section", { class: "cupbox" }, cupTools(sent, bots)),
+    rows.length ? h("div", { class: "scroll" }, h("table", { class: "class" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Ученик"), h("th", {}, "Код"), meta.missions.map((m, i) => h("th", { class: "n", title: m.title }, String(i + 1))), h("th", {}, "Разряд"), h("th", {}, "Робот на арене"), h("th", {}, "Был"))),
+      h("tbody", {}, rows.map(p => {
+        const rank = p.ladder.findIndex(x => x !== 2), r = rank < 0 ? 10 : rank, help = stuck(p);
+        return h("tr", { class: help ? "stuck" : "" },
+          h("td", {}, h("button", { class: "link", onclick: () => card(p) }, p.name), p.group && h("small", {}, p.group), help && h("em", {}, help)),
+          h("td", { class: "code" }, p.pass),
+          p.missions.map((m, i) => h("td", { class: "n" }, h("i", { class: ["cell", "cell tried", "cell done"][m], title: `${meta.missions[i].title}: ${plural(p.mission_tries[i], "попытка", "попытки", "попыток")}` }, p.mission_tries[i] ? String(p.mission_tries[i]) : ""))),
+          h("td", {}, r ? meta.bots[r - 1].rank : "—"), h("td", {}, p.robot || "—"), h("td", {}, ago(p.idle)));
+      }))))
+      : h("p", { class: "empty" }, "Пока никто не вошёл. Ученики открывают ", h("b", {}, data.addresses[0]), " в браузере, компьютеры должны быть в одной сети с этим."),
+    rows.length > 0 && h("p", { class: "legend" }, "Число в клетке — сколько раз миссию запускали. Зелёная клетка — выполнена, жёлтая — ещё нет."));
+  if (on && $("#" + on)) $("#" + on).focus();
+}
+
+function cupTools(sent, bots) {
+  const live = cup.stage !== "idle";
+  const name = { idle: "", circle: `идёт круг, бой ${cup.done} из ${cup.total}`, playoff: `плей-офф, показано боёв ${cup.duels.length} из ${cup.planned}`, over: "завершён" }[cup.stage];
+  const winner = cup.stage === "over" && cup.rows[cup.podium[0]];
+  return [
+    h("h2", {}, "Турнир", h("small", {}, live ? name : `${plural(sent, "робот", "робота", "роботов")} на арене`)),
+    winner && h("p", {}, "Победил ", h("b", {}, winner.robot), `, ${winner.name}.`),
+    !live && h("label", {}, bots, " добавить роботов из лестницы"),
+    h("div", { class: "row" },
+      live ? h("button", { class: "quiet", onclick: () => act("stop", {}) }, cup.stage === "over" ? "Убрать результаты" : "Прервать турнир") : h("button", { class: "go", onclick: () => act("start", { group, bots: bots.checked }) }, group ? `Начать турнир ${group}` : "Начать турнир"),
+      h("a", { class: "quiet", href: "/screen#" + pin, target: "_blank" }, "Открыть экран для проектора"),
+      cup.stage === "over" && h("a", { class: "quiet", href: "/awards#" + pin, target: "_blank" }, "Грамоты")),
+  ];
+}
+
+async function act(what, body) {
+  try { await api("/api/cup/" + what, body, secret()); await load(); } catch (e) { $("#note").textContent = e.message; }
+}
+
+async function card(p) {
+  const d = $("#card"), slots = await api("/api/class/" + p.id, undefined, secret()).catch(() => []);
+  const title = k => k === "robot" ? "Робот для лестницы и арены" : `Миссия ${+k.slice(1) + 1}. ${meta.missions[+k.slice(1)].title}`;
+  const remove = h("button", { class: "link danger", onclick: async () => {
+    if (!remove.dataset.sure) { remove.dataset.sure = 1; remove.textContent = "Точно удалить вместе с программами?"; return; }
+    await api(`/api/class/${p.id}/remove`, {}, secret()).catch(() => {}); d.close(); load();
+  } }, "Удалить ученика");
+  slots.sort((a, b) => (a.key === "robot") - (b.key === "robot") || a.key.localeCompare(b.key));
+  d.replaceChildren(h("h2", {}, p.name, " ", h("small", {}, p.group)), h("p", {}, `Код для входа с другого компьютера: ${p.pass}`),
+    ...(slots.length ? slots.map(s => h("details", { open: s.key === p.streak_key }, h("summary", {}, title(s.key)), h("pre", {}, s.code))) : [h("p", {}, "Программ пока нет.")]),
+    h("div", { class: "row" }, h("button", { class: "go", onclick: () => d.close() }, "Закрыть"), remove));
+  d.showModal();
+}
+
+async function journal() {
+  try {
+    const r = await fetch("/api/journal", { headers: secret() });
+    if (!r.ok) throw new Error((await r.json()).why);
+    h("a", { href: URL.createObjectURL(await r.blob()), download: `dohyo-${new Date().toISOString().slice(0, 10)}.csv` }).click();
+  } catch (e) { $("#note").textContent = e.message; }
+}
+
+(async () => { meta = await api("/api/meta"); if (pin) await load(); else ask(); setInterval(() => { if (pin && $("table, .empty") && !$("#card").open) load(); }, 2000); })();
+"## },
 ]

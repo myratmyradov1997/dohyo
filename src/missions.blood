@@ -132,6 +132,14 @@ fn stage(task: u64, me: Fighter, seed: u64, variant: u64) -> Round fails { dohyo
     r
 }
 
+/// Как стоят фигуры в начале первой расстановки: x, y и угол робота, затем соперника или куба.
+pub fn opening(task: u64) -> (Vec<f64>, str) fails { dohyo.py.Oops } {
+    let r = stage(task, Fighter { prog: dohyo.py.compile("stop()\n")? }, 1, 0)?
+    let out: Vec<f64> = [r.a.x, r.a.y, r.a.a]
+    if !(r.foe is .Nobody) { out.push(r.b.x); out.push(r.b.y); out.push(r.b.a) }
+    (out, match r.foe { .Robot => "robot", .Cube => "cube", .Nobody => "none" })
+}
+
 /// Наблюдения судьи за такт.
 fn Round.follow(mut r: Round, was: Body, task: u64) {
     let t = r.track
@@ -215,6 +223,7 @@ fn verdict(r: Round, task: u64, o: Outcome) -> str {
         return match o.reason {
             .Out => "Робот вылетел с ринга. Перемотай запись к последним секундам и посмотри, что видели датчики.",
             .Both => "Упали оба, а нужна чистая победа.",
+            .Points => "Роботы упирались друг в друга, и судья отдал раунд сопернику: он чаще теснил тебя к краю.",
             .Clinch => "Роботы трижды упёрлись друг в друга, и судья остановил раунд. Попробуй заходить сбоку.",
             .Still => "Оба робота стоят на месте. Проверь, что программа крутится в цикле `while True:`.",
             _ => "Время вышло, а соперник ещё на ринге.",

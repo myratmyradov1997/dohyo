@@ -1,0 +1,111 @@
+// Большой экран: адрес для входа, живая таблица круга, бои плей-офф один за другим и пьедестал.
+"use strict";
+
+let pin = location.hash.slice(1) || store.get("pin", ""), meta, cup = null, busy = false, seen = "";
+if (location.hash) { store.set("pin", pin); history.replaceState(null, "", location.pathname); }
+const secret = () => ({ "X-Pin": pin }), wall = $("#wall"), sleep = ms => new Promise(r => setTimeout(r, ms));
+let advance = null;
+
+document.addEventListener("keydown", e => {
+  if (e.key === " " && advance) { e.preventDefault(); advance(); }
+  if (e.key === "f" || e.key === "а") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+});
+
+function button(text, go) {
+  advance = () => { advance = null; go(); };
+  return h("button", { class: "go", onclick: () => advance?.() }, text, h("small", {}, "пробел"));
+}
+
+async function poll() {
+  if (busy) return;
+  try {
+    cup = await api("/api/cup", undefined, secret());
+    if (cup.stage === "idle") return lobby();
+    const key = cup.stage + cup.version;
+    if (key === seen) return;
+    seen = key;
+    if (cup.stage === "circle") wall.replaceChildren(h("div", { class: "circle" }, h("progress", { max: cup.total, value: cup.done }), fitted()));
+    if (cup.stage === "playoff") cup.duels.length ? present(cup.duels.length - 1) : wall.replaceChildren(h("div", { class: "circle" }, fitted(), h("div", { class: "foot" }, button("Начать плей-офф", next))));
+    if (cup.stage === "over") finale();
+  } catch (e) { if (!wall.firstChild) wall.replaceChildren(h("p", { class: "lost" }, e.message)); }
+}
+
+// Таблица целиком помещается на экран при любом числе роботов: подбираем размер строк.
+function fitted(height = 80) {
+  const t = cupTable(cup);
+  t.style.fontSize = `min(1em, ${(height / (cup.rows.length + 3.4) / 2.05).toFixed(3)}vh)`;
+  return t;
+}
+
+// ---- ожидание: адрес, QR-код и роботы, которые уже на арене ----
+
+async function lobby() {
+  if (!$(".lobby")) {
+    seen = "";
+    const { addresses } = await api("/api/class", undefined, secret()).catch(() => ({ addresses: [location.origin] }));
+    const canvas = h("canvas"), url = addresses[0];
+    wall.replaceChildren(h("div", { class: "lobby" },
+      h("div", {}, h("h1", {}, "Дохё"), h("p", {}, "Открой в браузере"), h("p", { class: "url" }, url.replace("http://", "")), qrCanvas(url), h("ul", { id: "ready" })),
+      canvas));
+    const ring = new Ring(canvas, meta), show = new Show(ring);
+    ring.rays = [true, true];
+    const tape = await api("/api/demo");
+    show.onend = () => setTimeout(() => canvas.isConnected && show.load(tape), 1500);
+    show.load(tape);
+  }
+  const ready = await api("/api/arena"), list = $("#ready");
+  if (list && list.childElementCount !== ready.length) list.replaceChildren(...ready.map(r => h("li", {}, r.robot)));
+}
+
+// ---- плей-офф ----
+
+async function next() {
+  try {
+    cup = await api("/api/cup/next", {}, secret());
+    seen = cup.stage + cup.version;
+    cup.stage === "over" ? finale() : await present(cup.duels.length - 1);
+  } catch (e) { wall.append(h("p", { class: "lost" }, e.message)); }
+}
+
+async function present(i) {
+  busy = true; advance = null;
+  const d = cup.duels[i], A = cup.rows[d.a], B = cup.rows[d.b];
+  const corner = (r, side) => h("div", { class: "corner " + side }, h("b", {}, r.robot), h("span", {}, r.name), h("small", {}, `${GEARS[r.gear].toLowerCase()} передача, ${cup.order.indexOf(side === "east" ? d.a : d.b) + 1}-е место в круге`), h("div", { class: "stars" }));
+  const canvas = h("canvas"), call = h("div", { class: "call" }), foot = h("div", { class: "foot" });
+  wall.replaceChildren(h("div", { class: "bout" }, h("h1", {}, d.title), corner(A, "east"), h("div", { class: "pit" }, canvas, call), corner(B, "west"), foot));
+  const ring = new Ring(canvas, meta), show = new Show(ring);
+  ring.names = [A.robot, B.robot]; ring.scene = [-0.24, 0, 0, 0.24, 0, Math.PI]; ring.foe = "robot"; ring.rays = [true, true];
+  show.load(null);
+  let skip = false;
+  foot.replaceChildren(h("button", { class: "quiet", onclick: () => { skip = true; show.playing ? show.seek(1e9) : 0; } }, "Сразу к результату"));
+  call.replaceChildren(h("b", {}, "Приготовиться"));
+  await sleep(2200);
+  for (let k = 0; k < d.rounds.length; k++) {
+    if (!canvas.isConnected) { busy = false; return; }
+    if (!skip) {
+      const tape = await api(`/api/cup/${i}/${k}`);
+      call.replaceChildren(h("i", {}, `Раунд ${k + 1}`));
+      show.speed = tape.time > 15 ? 2 : 1;
+      await new Promise(done => { show.onend = done; show.load(tape); });
+    }
+    const w = d.rounds[k].winner;
+    $(".east .stars", wall)?.append(star(w)); $(".west .stars", wall)?.append(star(w, 2));
+    if (!skip) { call.replaceChildren(h("b", {}, w ? (w === 1 ? A : B).robot : "Ничья"), ...(d.rounds[k].reason === "points" ? [h("i", {}, "решение судьи")] : [])); await sleep(1300); }
+  }
+  const W = cup.rows[d.winner];
+  call.replaceChildren(h("b", { class: "champion" }, `${W.robot} побеждает ${Math.max(d.won_a, d.won_b)}:${Math.min(d.won_a, d.won_b)}`), ...(d.by_place ? [h("i", {}, "Поровну: проходит тот, кто выше в таблице")] : []));
+  $(d.winner === d.a ? ".east" : ".west", wall)?.classList.add("winner");
+  foot.replaceChildren(button(i + 1 < cup.planned ? "Следующий бой" : "Награждение", next));
+  busy = false;
+}
+
+function finale() {
+  advance = null;
+  wall.replaceChildren(h("div", { class: "finale" }, h("h1", {}, "Победители"), cupPodium(cup), fitted(66)));
+}
+
+(async () => {
+  meta = await api("/api/meta");
+  try { await api("/api/class", undefined, secret()); } catch { wall.replaceChildren(h("p", { class: "lost" }, "Открой экран кнопкой со ", h("a", { href: "/teacher" }, "страницы учителя"), ".")); return; }
+  await poll(); setInterval(poll, 500);
+})();

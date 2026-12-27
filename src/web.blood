@@ -5,7 +5,7 @@ namespace dohyo.web
 const JSON: str = "application/json; charset=utf-8"
 
 @derive(std.Json)
-struct MissionInfo { title: str, topic: str, text: str, hint: str, starter: str, variants: u64, marks: Vec<Vec<f64>> }
+struct MissionInfo { title: str, topic: str, text: str, hint: str, starter: str, variants: u64, marks: Vec<Vec<f64>>, scene: Vec<f64>, foe: str }
 
 @derive(std.Json)
 struct BotInfo { rank: str, name: str, about: str, gear: u64 }
@@ -23,7 +23,8 @@ fn meta() -> str {
         let m = dohyo.sim.MISSIONS[i]
         let marks: Vec<Vec<f64>> = []
         for p in dohyo.sim.marks(i) { marks.push([p.0, p.1]) }
-        missions.push(MissionInfo { title: m.title.clone(), topic: m.topic.clone(), text: m.text.clone(), hint: m.hint.clone(), starter: m.starter.clone(), variants: m.variants, marks })
+        let (scene, foe) = dohyo.sim.opening(i) ?? ([], "none")
+        missions.push(MissionInfo { scene, foe, title: m.title.clone(), topic: m.topic.clone(), text: m.text.clone(), hint: m.hint.clone(), starter: m.starter.clone(), variants: m.variants, marks })
     }
     let bots: Vec<BotInfo> = []
     for i in 0..dohyo.sim.BOTS.len() {
@@ -63,6 +64,8 @@ const R_SUBMIT: u32 = 108
 const R_ARENA: u32 = 109
 const R_CUP: u32 = 110
 const R_CUP_TAPE: u32 = 111
+const R_DEMO: u32 = 112
+const R_JOURNAL: u32 = 126
 const R_CLASS: u32 = 120
 const R_PUPIL: u32 = 121
 const R_REMOVE: u32 = 122
@@ -70,7 +73,7 @@ const R_CUP_START: u32 = 123
 const R_CUP_NEXT: u32 = 124
 const R_CUP_STOP: u32 = 125
 
-pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>): http.App {
+pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, move dir: str): http.App needs { std.sys.Fs } {
     let about: str = meta()
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -87,6 +90,8 @@ pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>): http
         b.add(.Get, "/api/arena", R_ARENA)?
         b.add(.Get, "/api/cup", R_CUP)?
         b.add(.Get, "/api/cup/{duel}/{round}", R_CUP_TAPE)?
+        b.add(.Get, "/api/demo", R_DEMO)?
+        b.add(.Get, "/api/journal", R_JOURNAL)?
         b.add(.Get, "/api/class", R_CLASS)?
         b.add(.Get, "/api/class/{id}", R_PUPIL)?
         b.add(.Post, "/api/class/{id}/remove", R_REMOVE)?
@@ -103,8 +108,19 @@ pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>): http
             return http.Response.text(200, p.text.clone()).with_content_type(p.kind).with_header("Cache-Control", "no-cache")
         }
         if id == R_META { return json(about) }
+        if id == R_JOURNAL {
+            let ours = std.sync.Shared.with_mutex(hall, { h => h.is_teacher(req.header("x-pin") ?? "") })
+            if !ours { return refuse(403, "Нужен код учителя.") }
+            let text = std.sys.Fs.read_text("$dir/журнал.csv") ?? return refuse(404, "Журнал пока пуст.")
+            return http.Response.text(200, text).with_content_type("text/csv; charset=utf-8")
+        }
         std.sync.Shared.with_mutex(hall, { mut h => answer(mut h, req) })
     }
+}
+
+/// Бой для страницы входа: два сильных соперника из лестницы.
+fn demo() -> std.bytes.Bytes fails { dohyo.py.Oops } {
+    dohyo.sim.record_round(dohyo.sim.bot_fighter(7)?, dohyo.sim.bot_fighter(9)?, 5, 2).1
 }
 
 fn number(req: http.Request, i: u64) -> u64 fails { dohyo.hall.No } {
@@ -143,6 +159,7 @@ fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { doh
         R_ARENA => json(h.arena()),
         R_CUP => json(h.cup_state(teacher)),
         R_CUP_TAPE => raw(h.cup_tape(number(req, 0)?, number(req, 1)?)?),
+        R_DEMO => raw(demo() ?? fail dohyo.hall.No { status: 500, why: "Показательный бой не состоялся." }),
         R_CLASS => json(h.class()),
         R_PUPIL => json(h.pupil_code(number(req, 0)?)?),
         R_REMOVE => { h.remove(number(req, 0)?); json("{}") },

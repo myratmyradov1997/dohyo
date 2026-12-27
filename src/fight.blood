@@ -17,10 +17,10 @@ const FRAME_EVERY: u64 = 3
 pub const ROUNDS: u64 = 5
 
 @derive(Copy, Eq, Show)
-pub enum Reason { Out, Both, Still, Clinch, Time, Goal, Fail }
+pub enum Reason { Out, Both, Still, Clinch, Points, Time, Goal, Fail }
 
 pub fn Reason.code(r: Reason) -> str {
-    match r { .Out => "out", .Both => "both", .Still => "still", .Clinch => "clinch", .Time => "time", .Goal => "goal", .Fail => "fail" }
+    match r { .Out => "out", .Both => "both", .Still => "still", .Clinch => "clinch", .Points => "points", .Time => "time", .Goal => "goal", .Fail => "fail" }
 }
 
 /// Чем кончился раунд: winner 0 — ничья, 1 — первый, 2 — второй.
@@ -53,6 +53,8 @@ pub struct Round {
     // с какого времени толкаются без успеха и как далеко от центра была эта пара
     hold_t: f64 = 0.0
     hold_r: f64 = 0.0
+    // насколько первый чаще оказывался ближе к центру, чем второй, когда судья их разводил
+    ahead: f64 = 0.0
     // когда корпуса касались в последний раз: контакт дребезжит
     met: f64 = -1.0
     // начало текущей схватки: после разведения время программ идёт заново
@@ -187,6 +189,12 @@ fn Round.keep_notes(mut r: Round) {
     for n in fresh { r.notes.push(dohyo.py.Note { time: n.time + r.since, text: n.text.clone() }) }
 }
 
+/// Никто не упал: судья отдаёт раунд тому, кто дальше оттеснил соперника от центра.
+fn Round.by_points(r: Round, otherwise: Reason) -> Outcome {
+    let winner: u64 = if !(r.foe is .Robot) || r.ahead.abs() < 0.04 { 0 } else if r.ahead > 0.0 { 1 } else { 2 }
+    Outcome { winner, reason: if winner == 0 { otherwise } else { .Points }, time: r.t }
+}
+
 /// Кончился ли раунд.
 pub fn Round.judge(mut r: Round) -> Option<Outcome> {
     let a_out = r.a.radius() > RING
@@ -194,14 +202,15 @@ pub fn Round.judge(mut r: Round) -> Option<Outcome> {
     if a_out && b_out { return .Some(Outcome { winner: 0, reason: .Both, time: r.t }) }
     if a_out { return .Some(Outcome { winner: 2, reason: .Out, time: r.t }) }
     if b_out { return .Some(Outcome { winner: 1, reason: .Out, time: r.t }) }
-    if r.t >= ROUND_LIMIT { return .Some(Outcome { winner: 0, reason: .Time, time: r.t }) }
+    if r.t >= ROUND_LIMIT { return .Some(r.by_points(.Time)) }
     let away = std.f64.hypot(r.a.x + r.b.x, r.a.y + r.b.y) / 2.0
     if r.a.touch { r.met = r.t }
     if !(r.foe is .Robot) || r.t - r.met > 0.25 || away > r.hold_r + 0.05 {
         r.hold_t = r.t
         r.hold_r = away
     } else if r.t - r.hold_t > CLINCH_LIMIT && r.va.life is .Running && r.vb.life is .Running {
-        if r.restarts >= MAX_RESTARTS { return .Some(Outcome { winner: 0, reason: .Clinch, time: r.t }) }
+        r.ahead += r.b.radius() - r.a.radius()
+        if r.restarts >= MAX_RESTARTS { return .Some(r.by_points(.Clinch)) }
         r.restart()
         return .None
     }

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Дохё</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="gate" class="gate" hidden>
+  <form class="gate-form">
+    <h1>Дохё</h1>
+    <p>Напиши программу для робота-сумоиста и вытолкни соперника с ринга.</p>
+    <label>Имя <input name="name" maxlength="24" autocomplete="off" required placeholder="Например, Аня К."></label>
+    <label>Класс <input name="group" maxlength="12" autocomplete="off" placeholder="7А"></label>
+    <label class="pass" hidden>Твой код <input name="pass" maxlength="4" inputmode="numeric" autocomplete="off" placeholder="4 цифры"></label>
+    <p class="say" role="alert"></p>
+    <button class="go">Войти</button>
+  </form>
+  <canvas id="demo" aria-hidden="true"></canvas>
+</main>
+
+<div id="app" hidden>
+  <header class="bar">
+    <a class="logo" href="/">Дохё</a>
+    <nav id="tabs"></nav>
+    <button id="words-open" class="quiet">Команды</button>
+    <span id="who" class="who"></span>
+  </header>
+  <div class="work">
+    <section class="desk">
+      <div id="brief" class="brief"></div>
+      <div id="code"></div>
+      <div class="run">
+        <button id="go" class="go">Запустить</button>
+        <div id="gears" class="gears" role="radiogroup" aria-label="Передача"></div>
+        <p id="say" class="say" aria-live="polite"></p>
+      </div>
+    </section>
+    <section class="arena">
+      <div id="score" class="score"></div>
+      <div class="stage"><canvas id="ring"></canvas><div id="shout" class="shout" aria-live="polite"></div></div>
+      <div class="reel">
+        <button id="play" class="round" aria-label="Играть"></button>
+        <input id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Перемотка">
+        <output id="clock">0,0</output>
+        <button id="speed" class="quiet" title="Скорость показа">1×</button>
+      </div>
+      <div class="facts">
+        <div><h3>Датчики</h3><dl id="sensors"></dl></div>
+        <div><h3>Переменные</h3><dl id="vars"></dl></div>
+        <div><h3>print</h3><ol id="log"></ol></div>
+      </div>
+    </section>
+    <section id="cup" class="cup" hidden></section>
+  </div>
+</div>
+<dialog id="words" class="words"></dialog>
+<dialog id="secret" class="secret"></dialog>
+<script src="/core.js"></script>
+<script src="/ring.js"></script>
+<script src="/editor.js"></script>
+<script src="/cup.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

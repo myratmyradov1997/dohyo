@@ -43,12 +43,12 @@ class Ring {
     if (!size) return;
     if (c.width !== size) { c.width = size; c.height = size; }
     const g = c.getContext("2d"), m = this.meta;
-    const k = size / 1.24;
+    const k = size / 1.17;
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, size, size);
     g.setTransform(k, 0, 0, -k, size / 2, size / 2);
     this.floor(g, m);
-    if (!tape) return;
+    if (!tape) { this.targets(g, m); this.opening(g); return; }
     const f = Math.min(tape.frames - 1, Math.floor(t / tape.dt));
     this.targets(g, m);
     this.trail(g, tape, "a", f, EAST);
@@ -59,6 +59,15 @@ class Ring {
     if (b) tape.foe === "cube" ? this.cube(g, b) : this.robot(g, b, WEST, this.names[1]);
     if (a) this.robot(g, a, EAST, this.names[0]);
     if (a && b) this.clash(g, tape, f, a, b);
+  }
+
+  // До запуска показываем, как всё стоит на старте.
+  opening(g) {
+    const s = this.scene;
+    if (!s) return;
+    const still = i => ({ x: s[i], y: s[i + 1], a: s[i + 2], l: 0, r: 0, bits: 0 });
+    if (s.length > 3) this.foe === "cube" ? this.cube(g, still(3)) : this.robot(g, still(3), WEST, this.names[1]);
+    this.robot(g, still(0), EAST, this.names[0]);
   }
 
   floor(g, m) {
@@ -101,8 +110,8 @@ class Ring {
     const beam = (fx, fy, turn, d) => {
       const x = b.x + fx * cos - fy * sin, y = b.y + fx * sin + fy * cos, seen = d < 100;
       const len = (seen ? d : 60) / 100, a = b.a + turn;
-      g.lineWidth = seen ? 0.007 : 0.003; g.strokeStyle = seen ? "#ffd84d" : color;
-      g.globalAlpha = seen ? 0.95 : 0.3;
+      g.lineWidth = seen ? 0.007 : 0.004; g.strokeStyle = seen ? "#ffd84d" : color;
+      g.globalAlpha = seen ? 0.95 : 0.55;
       if (!seen) g.setLineDash([0.012, 0.014]);
       g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len); g.stroke();
       g.setLineDash([]);
