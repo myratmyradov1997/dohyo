@@ -31,6 +31,8 @@ pub struct Track {
     nearest: f64 = 100.0
     /// Когда куб вылетел с ринга.
     gone: f64 = -1.0
+    /// Направление, в котором робот поехал после последней метки «Квадрата»; -1000 — ещё не поехал.
+    leg: f64 = -1000.0
 }
 
 pub const MARK: f64 = 0.08
@@ -42,12 +44,12 @@ pub const MISSIONS: [Mission; 10] = [
         starter: "forward(50)\nwait(0.3)\nstop()\n",
         solution: "forward(50)\nwait(0.85)\nstop()\n" },
     Mission { title: "Кругом!", topic: "Цикл while и датчик", limit: 12.0,
-        text: "Развернись ровно назад и остановись. `heading()` показывает, на сколько градусов робот повернулся вправо от старта. Нужно попасть в промежуток от 165 до 195.",
+        text: "Развернись ровно назад и остановись. `while` значит «пока»: команды с отступом повторяются, пока условие верно.\n`heading()` показывает, на сколько градусов робот повернулся вправо от старта. Нужно от 165 до 195, а после `stop()` робот ещё немного докрутится.",
         hint: "Цикл `while heading() < 90:` крутит робота, пока он не повернётся на 90 градусов. Какое число нужно вместо 90? Помни, что робот останавливается не мгновенно. Чем медленнее поворот, тем точнее остановка: попробуй `right(15)`.",
         starter: "while heading() < 90:\n    right(30)\nstop()\n",
         solution: "while heading() < 168:\n    right(15)\nstop()\n" },
     Mission { title: "Не упади!", topic: "Условие if внутри цикла", limit: 25.0,
-        text: "Проедь 5 метров и не упади с ринга. По краю идёт белая линия. `line_left()` и `line_right()` отвечают `True`, когда передний датчик оказался над ней.",
+        text: "Проедь 5 метров и не упади с ринга. `while True:` повторяет команды без конца, а `if` выполняет свои, только когда условие верно.\nПо краю идёт белая линия. `line_left()` и `line_right()` отвечают `True`, когда передний датчик оказался над ней.",
         hint: "Увидел линию — отъедь: `back(80)`, `wait(0.3)`, потом поверни: `right(60)`, `wait(0.4)`. Ставь эти команды внутри `if` с отступом.",
         starter: "while True:\n    forward(60)\n    if line_left():\n        stop()\n",
         solution: "while True:\n    forward(60)\n    if line_left() or line_right():\n        back(80)\n        wait(0.3)\n        right(60)\n        wait(0.4)\n" },
@@ -157,7 +159,10 @@ fn Round.follow(mut r: Round, was: Body, task: u64) {
     if r.foe is .Cube && t.gone < 0.0 && r.b.radius() > RING { t.gone = r.t }
     if task == 6 {
         let next: (f64, f64) = match t.marks { 0 => (0.2, 0.2), 1 => (0.2, -0.2), 2 => (-0.2, -0.2), _ => (-0.2, 0.2) }
-        if t.marks < 4 && std.f64.hypot(r.a.x - next.0, r.a.y - next.1) < MARK { t.marks += 1 }
+        if t.marks < 4 && std.f64.hypot(r.a.x - next.0, r.a.y - next.1) < MARK { t.marks += 1; t.leg = -1000.0 }
+// первый прямой ход в новую сторону после метки: по нему видно, виноват поворот или длина стороны
+        let old = 90.0 * (t.marks.to_f64() - 1.0)
+        if t.marks > 0 && t.leg < -999.0 && ran / TICK > 0.12 && (r.va.port.heading - old).abs() > 20.0 { t.leg = r.va.port.heading }
     }
     r.track = t
 }
@@ -216,12 +221,39 @@ fn meters(x: f64) -> str {
     s.replace(".", ",")
 }
 
+/// Раунд проигран за рингом: сам выехал или вытолкнули, и чем робот был повёрнут.
+fn fell(r: Round) -> str {
+    let when = "на ${meters(r.t)} с"
+    let (s, c) = std.f64.sin_cos(r.a.a)
+    if r.t - r.met > 0.4 {
+        if r.a.vx * c + r.a.vy * s < 0.0 { return "Робот сам выехал за край задом $when. Отъезжай от линии короче или следи за `line_back()`." }
+        return "Робот сам выехал за край $when. Проверяй линию в начале каждого круга цикла. Пока идёт длинный `wait`, датчики не проверяются."
+    }
+    let dx = r.b.x - r.a.x
+    let dy = r.b.y - r.a.y
+    let ahead = (dx * c + dy * s) / std.num.max(std.f64.hypot(dx, dy), 0.01)
+    if ahead > 0.75 { return "Соперник вытолкнул робота лоб в лоб $when. Заходи сбоку или бей с разгона." }
+    "Соперник вытолкнул робота сбоку или сзади $when. Поворачивайся к нему лицом: `distance_left()` и `distance_right()` подскажут, куда."
+}
+
+/// Миссия «Квадрат»: что поправить — поворот или длину стороны.
+fn square(r: Round) -> str {
+    let t = r.track
+    if t.marks == 0 { return "До второй метки робот не доехал. Сторона квадрата — 40 см: увеличь `wait` или мощность." }
+    let need = 90 * t.marks.to_i64()
+    let head = "Меток по порядку: ${t.marks} из 4."
+    if t.leg < -999.0 { return "$head Дальше робот не повернул. Крути его вправо, пока `heading()` меньше $need." }
+    let went = t.leg.round().to_i64()
+    if (t.leg - need.to_f64()).abs() > 10.0 { return "$head Дальше надо было ехать под углом $need°, а робот поехал под углом $went°. Проверь поворот." }
+    "$head Направление верное, $went°. Проверь длину стороны: нужно 40 см."
+}
+
 /// Почему миссия не засчитана — словами, с числами из этой попытки.
 fn verdict(r: Round, task: u64, o: Outcome) -> str {
     if r.va.error is .Some(_) { return "Программа остановилась с ошибкой. Строка подсвечена в редакторе." }
     if task >= 8 {
         return match o.reason {
-            .Out => "Робот вылетел с ринга. Перемотай запись к последним секундам и посмотри, что видели датчики.",
+            .Out => fell(r),
             .Both => "Упали оба, а нужна чистая победа.",
             .Points => "Роботы упирались друг в друга, и судья отдал раунд сопернику: он чаще теснил тебя к краю.",
             .Clinch => "Роботы трижды упёрлись друг в друга, и судья остановил раунд. Попробуй заходить сбоку.",
@@ -230,7 +262,10 @@ fn verdict(r: Round, task: u64, o: Outcome) -> str {
         }
     }
     if o.reason is .Out {
-        return if task == 3 || task == 4 { "Робот упал с ринга вслед за кубом. Следи за белой линией." } else { "Робот упал с ринга." }
+        if task == 3 || task == 4 { return "Робот упал с ринга вслед за кубом. Следи за белой линией." }
+        if task == 2 && r.track.touches > 0 { return "Робот проехал над линией и упал на ${meters(r.t)} с. Увидел линию — сразу отъезжай назад и поворачивай." }
+        if task == 6 { return "Робот упал с ринга. ${square(r)}" }
+        return "Робот упал с ринга на ${meters(r.t)} с."
     }
     let t = r.track
     match task {
@@ -239,10 +274,10 @@ fn verdict(r: Round, task: u64, o: Outcome) -> str {
             if r.a.x < 0.0 { "Не доехал: до центра ещё ${cm(far)} см." } else { "Проехал мимо: центр остался в ${cm(far)} см позади." }
         },
         1 => "Направление ${r.va.port.heading.round().to_i64()}°, а нужно от 165 до 195.",
-        2 => "Проехал ${meters(t.path)} м из 5.",
+        2 => if t.touches > 0 && t.still > 1.0 { "Проехал ${meters(t.path)} м из 5 и встал у линии. От неё надо отъехать назад и повернуть, потом ехать дальше." } else { "Проехал ${meters(t.path)} м из 5." },
         3 | 4 => if t.nearest >= 100.0 && task == 4 { "Датчик ни разу не увидел куб." } else { "Куб всё ещё на ринге: до края ему ${cm(RING - r.b.radius())} см." },
-        5 => if t.touches > 3 { "Робот коснулся линии больше трёх раз. Пора было остановиться." } else { "Касаний ${t.touches}, а нужно три, и после третьего — остановка." },
-        6 => "Меток по порядку: ${t.marks} из 4.",
+        5 => if t.touches > 3 { "Касаний больше трёх. Помни: `stop()` выключает моторы, но не завершает цикл, и следующий круг включит их снова. Проверь условие цикла." } else { "Касаний ${t.touches}, а нужно три, и после третьего — остановка." },
+        6 => square(r),
         _ => if t.path > 0.3 { "Робот уехал с места. Крутись на месте: `right(40)`." }
             else if t.spin < 5.6 { "Робот повернулся только на ${(t.spin * 57.3).round().to_i64()}° из 360." }
             else if r.va.notes.len() + r.notes.len() == 0 { "Круг сделан, но программа ничего не вывела. Нужен `print`." }
@@ -269,6 +304,18 @@ pub fn attempt(task: u64, me: Fighter, seed: u64) -> Attempt fails { dohyo.py.Oo
         }
     }
     Attempt { passed: false, say: "", variant: 0, tape: std.bytes.Bytes.new(), time: 0.0 }
+}
+
+priv fn why(task: u64, code: str) -> str fails { dohyo.py.Oops } { attempt(task, fighter(code, .Normal)?, 1)?.say }
+
+test "объяснение неудачи говорит то, что было" {
+    assert why(2, "forward(100)\nwait(5)\n")?.contains("проехал над линией")
+    assert why(2, MISSIONS[2].starter)?.contains("встал у линии")
+    assert why(6, MISSIONS[6].starter)?.contains("не повернул")
+    let turn = "for i in range(4):\n    forward(50)\n    wait(1.05)\n    stop()\n    wait(0.2)\n    right(50)\n    wait(0.6)\n    stop()\n    wait(0.2)\n"
+    assert why(6, turn)?.contains("под углом 90°, а робот поехал под углом 2")
+    assert why(8, "def escape():\n    stop()\nforward(100)\nwait(9)\n")?.contains("сам выехал")
+    assert why(9, "while True:\n    stop()\n")?.contains("вытолкнул")
 }
 
 test "решения миссий проходят, а заготовки — нет" {
