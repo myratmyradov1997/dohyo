@@ -217,7 +217,7 @@ fn cm(x: f64) -> str {
 
 fn meters(x: f64) -> str {
     let s = ""
-    std.text.push_f64(mut s, x, 1)
+    std.text.push_f64(mut s, (x * 10.0).floor() / 10.0, 1)
     s.replace(".", ",")
 }
 
@@ -239,7 +239,7 @@ fn fell(r: Round) -> str {
 /// Миссия «Квадрат»: что поправить — поворот или длину стороны.
 fn square(r: Round) -> str {
     let t = r.track
-    if t.marks == 0 { return "До второй метки робот не доехал. Сторона квадрата — 40 см: увеличь `wait` или мощность." }
+    if t.marks == 0 { return "До второй метки робот не добрался. Она прямо перед ним, в 40 см." }
     let need = 90 * t.marks.to_i64()
     let head = "Меток по порядку: ${t.marks} из 4."
     if t.leg < -999.0 { return "$head Дальше робот не повернул. Крути его вправо, пока `heading()` меньше $need." }
@@ -250,7 +250,7 @@ fn square(r: Round) -> str {
 
 /// Почему миссия не засчитана — словами, с числами из этой попытки.
 fn verdict(r: Round, task: u64, o: Outcome) -> str {
-    if r.va.error is .Some(_) { return "Программа остановилась с ошибкой. Строка подсвечена в редакторе." }
+    if r.va.error is .Some(e) { return "Строка ${e.line}: ${e.msg}" }
     if task >= 8 {
         return match o.reason {
             .Out => fell(r),
@@ -262,9 +262,11 @@ fn verdict(r: Round, task: u64, o: Outcome) -> str {
         }
     }
     if o.reason is .Out {
-        if task == 3 || task == 4 { return "Робот упал с ринга вслед за кубом. Следи за белой линией." }
+        if task == 3 || task == 4 {
+            return if r.track.gone >= 0.0 { "Куб вытолкнут, но робот упал вслед за ним. Следи за белой линией." } else { "Робот упал с ринга, а куб остался. Следи за белой линией." }
+        }
         if task == 2 && r.track.touches > 0 { return "Робот проехал над линией и упал на ${meters(r.t)} с. Увидел линию — сразу отъезжай назад и поворачивай." }
-        if task == 6 { return "Робот упал с ринга. ${square(r)}" }
+        if task == 6 { return if r.track.marks == 0 { "Робот упал с ринга мимо второй метки. Она была прямо перед ним, в 40 см." } else { "Робот упал с ринга. ${square(r)}" } }
         return "Робот упал с ринга на ${meters(r.t)} с."
     }
     let t = r.track
@@ -285,7 +287,8 @@ fn verdict(r: Round, task: u64, o: Outcome) -> str {
     }
 }
 
-pub struct Attempt { passed: bool, say: str, variant: u64, tape: std.bytes.Bytes, time: f64 }
+/// `broke` — программа остановилась с ошибкой посреди боя.
+pub struct Attempt { passed: bool, say: str, broke: bool = false, variant: u64, tape: std.bytes.Bytes, time: f64 }
 
 /// Прогоняет миссию: все расстановки подряд до первой неудачи.
 pub fn attempt(task: u64, me: Fighter, seed: u64) -> Attempt fails { dohyo.py.Oops } {
@@ -297,7 +300,7 @@ pub fn attempt(task: u64, me: Fighter, seed: u64) -> Attempt fails { dohyo.py.Oo
         if won && task == 8 && me.prog.funcs.len() == 0 {
             return Attempt { passed: false, say: "Соперник побеждён, но своей функции в программе нет. Добавь `def escape():`.", variant: v, tape, time: o.time }
         }
-        if !won { return Attempt { passed: false, say: verdict(r, task, o), variant: v, tape, time: o.time } }
+        if !won { return Attempt { passed: false, say: verdict(r, task, o), broke: r.va.error is .Some(_), variant: v, tape, time: o.time } }
         if v + 1 == m.variants {
             let say = if m.variants > 1 { "Готово! Все расстановки пройдены: ${m.variants} из ${m.variants}." } else { "Готово!" }
             return Attempt { passed: true, say, variant: v, tape, time: o.time }
@@ -316,6 +319,9 @@ test "объяснение неудачи говорит то, что было" 
     assert why(6, turn)?.contains("под углом 90°, а робот поехал под углом 2")
     assert why(8, "def escape():\n    stop()\nforward(100)\nwait(9)\n")?.contains("сам выехал")
     assert why(9, "while True:\n    stop()\n")?.contains("вытолкнул")
+    assert why(4, "back(100)\nwait(9)\n")?.contains("куб остался")
+    let bad = attempt(0, fighter("forward(50)\nx = 1 / 0\n", .Normal)?, 1)?
+    assert bad.broke && bad.say.starts_with("Строка 2: На ноль")
 }
 
 test "решения миссий проходят, а заготовки — нет" {

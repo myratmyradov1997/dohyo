@@ -275,7 +275,7 @@ pub fn Hall.mission(mut h: Hall, token: str, task: u64, q: RunIn) -> std.bytes.B
         let a = dohyo.sim.attempt(task, f, 1)?
         if a.passed { h.players[i].missions[task] = 2 }
         h.players[i].mark(key, a.passed)
-        h.note(i, "миссия", "${task + 1}. $title", if a.passed { "выполнено" } else { "нет" }, "", a.time, q, if a.passed { "" } else { a.say })
+        h.note(i, "миссия", "${task + 1}. $title", if a.passed { "выполнено" } else if a.broke { "ошибка в коде" } else { "нет" }, "", a.time, q, if a.passed { "" } else { a.say })
         let out = MissionOut { ok: true, passed: a.passed, say: a.say.clone(), variant: a.variant, variants: dohyo.sim.MISSIONS[task].variants, me: h.players[i].me(false) }
         splice(std.json.encode(out), a.tape)
     } catch {
