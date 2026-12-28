@@ -70,7 +70,7 @@ async function next() {
     cup = await api("/api/cup/next", {}, secret());
     seen = cup.stage + cup.version;
     cup.stage === "over" ? finale() : await present(cup.duels.length - 1);
-  } catch (e) { wall.append(h("p", { class: "lost" }, e.message)); }
+  } catch (e) { busy = false; seen = ""; wall.append(h("p", { class: "lost" }, e.message)); }
 }
 
 async function present(i) {

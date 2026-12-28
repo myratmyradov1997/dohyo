@@ -31,9 +31,10 @@ async function api(path, body, headers = {}) {
     return data;
   }
   let res;
-  try {
+  // короткий обрыв сети чтению не помеха: пробуем ещё дважды; отправку не повторяем
+  for (let left = body === undefined ? 2 : 0; !res; left--) try {
     res = await fetch(path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
-  } catch { throw new Refused(0, "Сервер не отвечает. Проверь, что ноутбук учителя включён и ты в той же сети."); }
+  } catch { if (left > 0) await new Promise(r => setTimeout(r, 500)); else throw new Refused(0, "Сервер не отвечает. Проверь, что ноутбук учителя включён и ты в той же сети."); }
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new Refused(res.status, data?.why || `Ошибка ${res.status}`);
   return data;

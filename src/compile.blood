@@ -417,6 +417,8 @@ fn Compiler.if_statement(mut c: Compiler) fails { Oops } {
 }
 
 fn Compiler.while_statement(mut c: Compiler) fails { Oops } {
+    // возврат к началу цикла относится к строке while: её и видно на записи боя
+    let line = c.toks[c.at].line
     c.step()
     let start = c.here()
     c.expr()?
@@ -424,6 +426,7 @@ fn Compiler.while_statement(mut c: Compiler) fails { Oops } {
     c.loops.push(Loop { start: start.to_u32(), is_for: false })
     c.block("while")?
     c.emit(.Jump, start, 0)
+    c.prog.code[c.prog.code.len() - 1].line = line
     c.land(out)
     c.close_loop()?
 }
@@ -439,6 +442,7 @@ fn Compiler.close_loop(mut c: Compiler) fails { Oops } {
 }
 
 fn Compiler.for_statement(mut c: Compiler) fails { Oops } {
+    let line = c.toks[c.at].line
     c.step()
     let targets = c.at
     let paren = c.kind() is .LPar
@@ -457,6 +461,7 @@ fn Compiler.for_statement(mut c: Compiler) fails { Oops } {
     c.at = back
     c.block("for")?
     c.emit(.Jump, start, 0)
+    c.prog.code[c.prog.code.len() - 1].line = line
     c.land(out)
     c.close_loop()?
 }

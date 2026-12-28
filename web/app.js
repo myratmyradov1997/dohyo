@@ -302,6 +302,7 @@ async function run() {
       state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
       progress(r.me); dress(r.foe_gear);
       ring.names = [state.me.name, r.foe];
+      if (r.won && state.run.bot != null) brief();
       scoreboard(); start(r.tape);
     }
   } catch (e) {
@@ -357,15 +358,14 @@ function verdict() {
     box.replaceChildren(h("b", {}, "Выполнено"), last ? next("К лестнице", () => open("ladder")) : next("Дальше", () => open("missions", r.task + 2)));
     return;
   }
+  const total = `${r.a}:${r.b}`, top = r.bot === state.meta.bots.length - 1;
+  const onward = () => !(r.won && r.bot != null) ? "" : top ? next(window.HOME ? "Сохранить робота" : "На арену", () => window.HOME ? takeAway() : open("friends")) : next("Следующий соперник", () => open("ladder", r.bot + 2));
   const o = r.rounds[r.round], text = roundText(r.round), call = t => h("b", { class: SIDES[o.winner] }, t);
   if (tape.error) complain(tape.error);
   else if (tape.done != null && o.winner !== 1) say(`Программа закончилась через ${tape.done.toFixed(1).replace(".", ",")} с, и робот остался без управления. Чтобы он действовал весь раунд, оберни команды в \`while True:\`.`, "bad");
-  if (r.round < r.rounds.length - 1) { box.replaceChildren(call(text), next("Следующий раунд", () => watch(r.round + 1))); return; }
-  const total = `${r.a}:${r.b}`;
+  if (r.round < r.rounds.length - 1) { box.replaceChildren(call(text), next("Следующий раунд", () => watch(r.round + 1)), onward()); return; }
   if (r.won && r.bot != null) {
-    brief();
-    const top = r.bot === state.meta.bots.length - 1;
-    box.replaceChildren(h("b", {}, top ? `Ты ёкодзуна! ${total}` : `Победа ${total}. Твой разряд: ${state.meta.bots[r.bot].rank}`), top ? next(window.HOME ? "Сохранить робота" : "На арену", () => window.HOME ? takeAway() : open("friends")) : next("Следующий соперник", () => open("ladder", r.bot + 2)));
+    box.replaceChildren(h("b", {}, top ? `Ты ёкодзуна! ${total}` : `Победа ${total}. Твой разряд: ${state.meta.bots[r.bot].rank}`), onward());
   } else {
     const end = r.won ? `Победа ${total}` : r.a > r.b ? `Счёт ${total}, а нужно выиграть 3 раунда` : r.a === r.b ? `Ничья ${total}` : `Поражение ${total}`;
     box.replaceChildren(call(text), h("b", {}, end));

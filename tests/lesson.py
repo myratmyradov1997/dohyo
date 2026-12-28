@@ -16,10 +16,10 @@ rnd, err, bad = random.Random(3), [], []
 def check(what, ok):
     print(("да  " if ok else "НЕТ ") + what); ok or bad.append(what)
 def server():
-    log = open(root / "tmp/lesson.log", "w")
+    log = open(root / "tmp/lesson-server.log", "w")
     p = subprocess.Popen([str(root / "build/dohyo"), "serve", str(PORT), str(data)], stdout=log, stderr=log)
     for _ in range(50):
-        time.sleep(.1); text = (root / "tmp/lesson.log").read_text("utf-8")
+        time.sleep(.1); text = (root / "tmp/lesson-server.log").read_text("utf-8")
         if "Код учителя" in text: return p, text
     raise SystemExit("сервер не запустился")
 srv, text = server()
@@ -61,9 +61,13 @@ try:
         screen = page(1920, 1080); screen.goto(f"{url}/screen#{pin}"); screen.wait_for_timeout(1500); screen.screenshot(path=str(shots / "81-lobby.png"))
         t.bring_to_front(); t.wait_for_timeout(2200); start = time.time(); t.click("text=Начать турнир"); steps = 0
         while time.time() - start < 240:
-            stage = screen.evaluate("fetch('/api/cup').then(r => r.json()).then(c => c.stage)")
+            stage = screen.evaluate("fetch('/api/cup').then(r => r.json()).then(c => c.stage).catch(e => 'обрыв ' + e)")
+            if stage.startswith("обрыв"): print("   ", stage, "| сервер жив:", srv.poll() is None, "| код", srv.poll()); bad.append("обрыв связи"); time.sleep(1); continue
             if stage == "over": break
-            if stage == "playoff": screen.keyboard.press("Space"); steps += 1
+            if stage == "playoff":
+                # два боя целиком, остальные кнопкой «Сразу к результату»
+                if screen.evaluate("cup.duels.length") > 2 and screen.locator(".foot .quiet").count(): screen.evaluate("document.querySelector('.foot .quiet')?.click()")
+                screen.keyboard.press("Space"); steps += 1
             screen.wait_for_timeout(400)
         check(f"турнир доигран: {time.time() - start:.0f} с, нажатий пробела {steps}", stage == "over")
         screen.wait_for_timeout(1500); screen.screenshot(path=str(shots / "82-podium.png"))
