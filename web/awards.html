@@ -35,7 +35,7 @@ p { margin: 0; } svg { width: 100%; align-self: center; grid-row: 1 / span 2; gr
     main.append(h("section", { class: "sheet" },
       h("div", {}, h("h1", {}, "Грамота"), h("p", { class: "place" }, `${i + 1} место в турнире роботов-сумоистов`)),
       pic.firstChild,
-      h("div", {}, h("p", { class: "name" }, r.name), h("p", {}, `Робот «${r.robot}» выиграл в круге ${plural(r.wins, "бой", "боя", "боёв")} из ${c.rows.length - 1} и вытолкнул соперников с ринга ${plural(r.taken, "раз", "раза", "раз")}.`)),
+      h("div", {}, h("p", { class: "name" }, r.name), h("p", {}, `Робот «${r.robot}» выиграл в круге ${plural(r.wins, "бой", "боя", "боёв")} из ${c.rows.length - 1}, а в них ${plural(r.taken, "раунд", "раунда", "раундов")}.`)),
       h("div", { class: "end" }, h("span", {}, [c.group, date].filter(Boolean).join(", ")), h("span", {}, "Учитель ______________________"))));
   });
 })();

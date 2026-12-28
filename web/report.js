@@ -15,17 +15,17 @@ function median(a) {
 }
 
 /// По каждой миссии: сколько начали, сколько прошли, сколько попыток и минут ушло у тех, кто прошёл.
-function byMission(log) {
+function byMission(log, kind = "миссия", success = "выполнено") {
   const out = new Map();
   for (const r of log) {
-    if (r.kind !== "миссия") continue;
+    if (r.kind !== kind) continue;
     if (!out.has(r.task)) out.set(r.task, new Map());
     const people = out.get(r.task);
     if (!people.has(r.who)) people.set(r.who, { tries: 0, from: r.time, done: null });
     const p = people.get(r.who);
     if (p.done != null) continue; // после успеха ученик уже экспериментирует
     p.tries++;
-    if (r.result === "выполнено") p.done = r.time;
+    if (r.result === success) p.done = r.time;
   }
   return [...out].sort((a, b) => parseInt(a[0]) - parseInt(b[0])).map(([task, people]) => {
     const all = [...people.values()], done = all.filter(p => p.done != null);
@@ -64,9 +64,10 @@ async function report() {
   const pin = location.hash.slice(1) || store.get("pin", ""), main = $("#main");
   const r = await fetch("/api/journal", { headers: { "X-Pin": pin } });
   if (!r.ok) return main.replaceChildren(h("p", { class: "empty" }, (await r.json()).why, " ", h("a", { href: "/teacher" }, "Открыть страницу учителя")));
-  const csv = await r.text(), log = readLog(csv), groups = [...new Set(log.map(x => x.group))].filter(Boolean).sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
+  const { bots } = await api("/api/meta"), csv = await r.text(), log = readLog(csv), groups = [...new Set(log.map(x => x.group))].filter(Boolean).sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
   const show = group => {
     const mine = log.filter(x => !group || x.group === group), missions = byMission(mine), mistakes = byMistake(mine);
+    const rung = t => bots.findIndex(b => b.name === t), ladder = byMission(mine, "лестница", "победа").sort((a, b) => rung(a.task) - rung(b.task));
     const code = mistakes.filter(e => e.code).slice(0, 12), moves = mistakes.filter(e => !e.code).slice(0, 8);
     const list = (title, rows) => rows.length > 0 && h("section", {}, h("h2", {}, title), h("table", { class: "class" },
       h("thead", {}, h("tr", {}, h("th", {}, "Что видел ученик"), h("th", { class: "r" }, "Учеников"), h("th", { class: "r" }, "Раз"))),
@@ -81,7 +82,10 @@ async function report() {
       missions.length > 0 && h("section", {}, h("h2", {}, "Миссии"), h("table", { class: "class" },
         h("thead", {}, h("tr", {}, h("th", {}, "Миссия"), h("th", { class: "r" }, "Начали"), h("th", { class: "r" }, "Прошли"), h("th", { class: "r" }, "Попыток до успеха"), h("th", { class: "r" }, "Минут до успеха"))),
         h("tbody", {}, missions.map(m => h("tr", { class: m.began > 2 && m.passed * 2 < m.began ? "stuck" : "" }, h("td", {}, m.task), h("td", { class: "r" }, String(m.began)), h("td", { class: "r" }, String(m.passed)), h("td", { class: "r" }, num(m.tries)), h("td", { class: "r" }, num(m.minutes)))))),
-        h("p", { class: "note" }, "Попытки и минуты — медиана по тем, кто прошёл. Розовым отмечены миссии, которые не прошло больше половины начавших.")),
+        h("p", { class: "note" }, "Попытки и минуты — медиана по тем, кто прошёл. Красной чертой слева отмечено то, что не прошло больше половины начавших.")),
+      ladder.length > 0 && h("section", {}, h("h2", {}, "Лестница"), h("table", { class: "class" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Соперник"), h("th", { class: "r" }, "Вышли против него"), h("th", { class: "r" }, "Победили"), h("th", { class: "r" }, "Боёв до победы"), h("th", { class: "r" }, "Минут до победы"))),
+        h("tbody", {}, ladder.map(m => h("tr", { class: m.began > 2 && m.passed * 2 < m.began ? "stuck" : "" }, h("td", {}, `${rung(m.task) + 1}. ${m.task}`), h("td", { class: "r" }, String(m.began)), h("td", { class: "r" }, String(m.passed)), h("td", { class: "r" }, num(m.tries)), h("td", { class: "r" }, num(m.minutes))))))),
       list("Ошибки в коде", code), list("Почему миссия не засчитана", moves)].filter(Boolean));
   };
   show("");
