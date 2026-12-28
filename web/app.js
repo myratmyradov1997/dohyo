@@ -8,6 +8,11 @@ let past, ring, show, editor, palette, foePortrait, cupTimer;
 const headers = () => ({ "X-Token": state.me?.token || "" });
 // в лестнице и на арене дерётся робот под своим именем, в миссиях — ученик
 const mine = () => state.tab !== "missions" && state.me.robot || state.me.name;
+// Записи в браузере привязаны к личному ключу: номера повторяются, если учитель начал с чистой папки.
+const own = me => me.token.slice(0, 10);
+function adopt(me) {
+  for (const k of ["slots", "gear", "synced", "past"]) if (store.get(`${k}.${own(me)}`) == null && store.get(`${k}.${me.id}`) != null) store.set(`${k}.${own(me)}`, store.get(`${k}.${me.id}`));
+}
 const slot = () => state.tab === "missions" ? "m" + state.task : "robot";
 
 // ---- вход ----
@@ -40,20 +45,26 @@ async function demo() {
 }
 
 function enter(me) {
-  state.me = me;
+  state.me = me; past = new Past(own(me));
   $("#gate").hidden = true; $("#app").hidden = false;
-  const local = store.get("slots." + me.id, {});
+  const local = store.get("slots." + own(me), {});
   state.slots = Object.fromEntries(me.slots.map(s => [s.key, s.code]));
-  Object.assign(state.slots, local);
+  // черновик из этого браузера берём, только если на сервере с тех пор ничего не поменялось:
+  // иначе ученик работал за другим компьютером, и там программа новее
+  const synced = store.get("synced." + own(me), {});
+  for (const [key, code] of Object.entries(local)) {
+    if (key in state.slots && key in synced && synced[key] !== state.slots[key]) { if (code !== synced[key]) past.keep(key, code, 1, "черновик с этого компьютера"); }
+    else state.slots[key] = code;
+  }
+  store.set("slots." + own(me), state.slots); state.synced = Object.fromEntries(me.slots.map(s => [s.key, s.code])); store.set("synced." + own(me), state.synced);
   const saved = me.slots.find(s => s.key === "robot");
-  state.gear = store.get("gear." + me.id, saved ? saved.gear : 1);
+  state.gear = store.get("gear." + own(me), saved ? saved.gear : 1);
   const at = me.missions.findIndex(x => x !== 2);
   state.task = at < 0 ? 0 : at;
   state.foe = Math.min(me.rank, state.meta.bots.length - 1);
   $("#who").replaceChildren(h("b", {}, me.name), me.group ? ` ${me.group}` : "", h("span", { title: "С этим кодом можно продолжить на другом компьютере" }, `код ${me.pass}`));
   $("#who").append(window.HOME ? h("button", { class: "link", onclick: takeAway }, "Сохранить робота для турнира") : h("a", { href: "/home", download: "Дохё дома.html", title: "Миссии и лестница в одном файле, работает без интернета" }, "Скачать для дома"));
   if (window.HOME) $("#who span").remove();
-  past = new Past(me.id);
   if (!editor) build();
   const [tab, n] = location.hash.slice(1).split("/");
   open(TABS.some(t => t[0] === tab) ? tab : at < 0 ? "ladder" : "missions", n);
@@ -66,7 +77,7 @@ function build() {
   show = new Show(ring);
   let timer;
   editor.onchange = code => {
-    state.slots[slot()] = code; store.set("slots." + state.me.id, state.slots);
+    state.slots[slot()] = code; store.set("slots." + own(state.me), state.slots);
     clearTimeout(timer); timer = setTimeout(check, 600);
   };
   editor.onrun = run;
@@ -77,7 +88,7 @@ function build() {
   $("#past").onclick = () => pastDialog(past, slot(), editor.value, state.tab !== "missions", v => {
     past.keep(slot(), editor.value, state.gear);
     put(v.code);
-    if (state.tab !== "missions") { state.gear = v.gear; store.set("gear." + state.me.id, v.gear); gears(); if (!state.run) blank(); }
+    if (state.tab !== "missions") { state.gear = v.gear; store.set("gear." + own(state.me), v.gear); gears(); if (!state.run) blank(); }
     say("Версия возвращена.", "good");
   });
   $("#seek").oninput = e => { show.pause(); show.seek(+e.target.value * (show.tape?.dt || 0)); };
@@ -309,6 +320,7 @@ async function send(robot) {
   try {
     const r = await api("/api/submit", { code: editor.value, gear: state.gear, robot }, headers());
     if (r.ok === false) return complain(r.error);
+    kept("robot", editor.value);
     past.keep("robot", editor.value, state.gear, "отправлен на арену", true);
     state.me = { ...state.me, ...r, slots: state.me.slots };
     say(`${r.robot} на арене.`, "good"); brief();
@@ -321,7 +333,7 @@ function gears() {
   if (!box.firstChild) box.append(...KINDS.map((k, i) => {
     const canvas = h("canvas", { "aria-hidden": "true" });
     new Portrait(canvas, { gear: i, skin: null, side: 0, still: true });
-    return h("button", { type: "button", role: "radio", title: k.says, onclick: () => { state.gear = i; store.set("gear." + state.me.id, i); gears(); if (!state.run) blank(); say(k.says); } },
+    return h("button", { type: "button", role: "radio", title: k.says, onclick: () => { state.gear = i; store.set("gear." + own(state.me), i); gears(); if (!state.run) blank(); say(k.says); } },
       canvas, h("span", {}, h("b", {}, k.name), scale("скорость", k.fast), scale("сила", k.strong)));
   }));
   [...box.children].forEach((b, i) => b.setAttribute("aria-checked", String(i === state.gear)));
@@ -333,9 +345,15 @@ function say(text, kind = "") { const p = $("#say"); p.className = "say " + kind
 
 function complain(e) { editor.setError(e.line); say(`Строка ${e.line}: ${e.msg}`, "bad"); }
 
+// Сервер сохранил эту программу: теперь она там такая же, как здесь.
+function kept(key, code) { state.synced[key] = code; store.set("synced." + own(state.me), state.synced); }
+
 async function check() {
+  const key = slot(), code = editor.value;
   try {
-    const r = await api("/api/check", { code: editor.value });
+    const r = await api("/api/check", { code, key, gear: key === "robot" ? state.gear : 1 }, headers());
+    kept(key, code);
+    if (key !== slot() || code !== editor.value) return; // пока шёл ответ, ученик ушёл дальше
     if (r.ok) { editor.setError(0); if ($("#say").classList.contains("bad")) say(""); } else { editor.error = r.error.line; editor.marks(); say(`Строка ${r.error.line}: ${r.error.msg}`, "bad"); }
   } catch {}
 }
@@ -348,6 +366,7 @@ async function run() {
     editor.setError(0); say("");
     if (state.tab === "missions") {
       const task = state.task, r = await api("/api/mission/" + task, { code }, headers());
+      kept("m" + task, code);
       if (!r.ok) return complain(r.error);
       past.keep("m" + task, code, 1, r.passed ? "выполнено" : "не выполнено", r.passed);
       progress(r.me);
@@ -359,6 +378,7 @@ async function run() {
       const foe = state.tab === "ladder" ? "bot:" + state.foe : "player:" + state.friend;
       if (state.tab === "friends" && !state.friend) return say("Пока некого вызвать: на арене нет других роботов.", "bad");
       const r = await api("/api/fight", { code, gear, foe }, headers());
+      kept("robot", code);
       if (!r.ok) return complain(r.error);
       past.keep("robot", code, gear, `${r.foe} ${r.a}:${r.b}`, r.won);
       state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
@@ -504,6 +524,6 @@ async function watchCup() {
       document.addEventListener("keydown", e => { if (held && e.key === "Escape") e.preventDefault(); }, true); pulse(); setInterval(pulse, 3000); }
     const token = store.get("token");
     if (!token) return gate();
-    try { enter(await api("/api/me", undefined, { "X-Token": token })); } catch (e) { if (e.status === 401) gate(); else throw e; }
+    try { const me = await api("/api/me", undefined, { "X-Token": token }); adopt(me); enter(me); } catch (e) { if (e.status === 401) gate(); else throw e; }
   } catch (e) { document.body.replaceChildren(h("p", { class: "lost" }, e.message, " ", h("button", { onclick: () => location.reload() }, "Попробовать ещё раз"))); }
 })();

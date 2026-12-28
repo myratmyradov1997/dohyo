@@ -180,7 +180,7 @@ fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { doh
     match req.route_id {
         R_JOIN => json(std.json.encode(h.join(body<dohyo.hall.JoinIn>(req)?)?)),
         R_ME => json(std.json.encode(h.me(token)?)),
-        R_CHECK => json(dohyo.hall.check(run_body(req)?)),
+        R_CHECK => { let q = run_body(req)?; h.draft(token, q); json(dohyo.hall.check(q)) },
         R_MISSION => raw(h.mission(token, number(req, 0)?, run_body(req)?)?),
         R_FIGHT => raw(h.fight(token, run_body(req)?)?),
         R_REPLAY => raw(h.replay(token, run_body(req)?)?),

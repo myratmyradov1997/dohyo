@@ -205,7 +205,7 @@ pub fn Hall.me(mut h: Hall, token: str) -> Me fails { No } {
 // ---- проверка кода, миссии, бои ----
 
 @derive(std.Json)
-pub struct RunIn { code: str, gear: u64 = 1, foe: str = "", round: u64 = 0, robot: str = "" }
+pub struct RunIn { code: str, gear: u64 = 1, foe: str = "", round: u64 = 0, robot: str = "", key: str = "" }
 
 @derive(std.Json)
 struct Broken { ok: bool, error: dohyo.py.Oops }
@@ -220,6 +220,18 @@ pub fn check(q: RunIn) -> str {
     } catch {
         dohyo.py.Oops { line, col, msg } => std.json.encode(Broken { ok: false, error: dohyo.py.Oops { line, col, msg } }),
     }
+}
+
+/// Черновик: программа, которую ученик сейчас набирает. Попыткой не считается.
+pub fn Hall.draft(mut h: Hall, token: str, q: RunIn) {
+    let i = h.index_of(token) ?? return
+    let known = q.key == "robot"
+    for n in 0..dohyo.sim.MISSIONS.len() { if q.key == "m$n" { known = true } }
+    if !known { return }
+    h.players[i].seen = h.now
+    if h.players[i].slot(q.key) is .Some(k) { if h.players[i].slots[k].code == q.code && h.players[i].slots[k].gear == std.num.min(q.gear, 2) { return } }
+    h.players[i].keep(q.key, q.code, std.num.min(q.gear, 2))
+    h.dirty = true
 }
 
 fn gear_name(g: u64) -> str { match g { 0 => "гонщик", 2 => "бульдозер", _ => "универсал" } }
@@ -704,6 +716,16 @@ test "учитель запускает программу ученика и н�
     let none = try { let _ = h.pupil_run(me.id, PupilRunIn { key: "m7" })?; "есть" } catch { No { why, .. } => why.clone() }
     assert none.contains("нет")
     assert h.journal.len() == lines && h.players[0].mission_tries[0] == was
+}
+
+test "черновик сохраняется, но попыткой не считается" {
+    let h = ready_hall()
+    let me = h.join(JoinIn { name: "Тест" })?
+    h.draft(me.token, RunIn { code: "forward(", key: "m3" })
+    h.draft(me.token, RunIn { code: "x", key: "m77" })
+    h.draft("чужой", RunIn { code: "x", key: "m1" })
+    assert h.players[0].slots.len() == 1 && h.players[0].slots[0].code == "forward("
+    assert h.players[0].mission_tries[3] == 0 && h.players[0].missions[3] == 0 && h.journal.len() == 0
 }
 
 test "внимание на доску видно всем и снимается" {
