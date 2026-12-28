@@ -353,7 +353,7 @@ pub fn record(mut r: Round) -> (Outcome, std.bytes.Bytes) {
     push_real(mut out, over.time)
     out.push_str(",\"dt\":0.03,\"frames\":")
     out.push_u64(tape.frames)
-    out.push_str(",\"foe\":\"${match r.foe { .Robot => "robot", .Cube => "cube", .Nobody => "none" }}\",\"a\":[")
+    out.push_str(",\"foe\":\"${match r.foe { .Robot => "robot", .Cube => "cube", .Nobody => "none" }}\",\"gears\":[${r.a.gear.index()},${r.b.gear.index()}],\"a\":[")
     out.push_bytes(tape.a.view_of())
     out.push_str("],\"b\":[")
     out.push_bytes(tape.b.view_of())
