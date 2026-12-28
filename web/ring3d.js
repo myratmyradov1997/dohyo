@@ -618,8 +618,23 @@ const { Ring3D, View, Portrait } = (() => {
     studio.labels(hud,cam,labels); studio.effects(hud,true);
   }
 
+  // Слабый компьютер: по промежуткам между кадрами снижаем чёткость, а если не помогло, уходим в вид сверху.
+  const LEVELS = [1,.7,.5];
+  const pace = { level:0, ring:[], face:[], calm:false, spent:false };
+  function measure(ms,who) {
+    if (ms > 1500) { pace[who] = []; return false; } // вкладка была скрыта
+    const gaps = pace[who]; gaps.push(ms);
+    if (gaps.length < 24) return false;
+    const middle = gaps.sort((a,b) => a-b)[12]; pace[who] = [];
+    if (middle < 42) return false;
+    if (!pace.calm) { pace.calm = true; return true; } // сначала замирают портреты
+    if (who==="face") return false;
+    if (pace.level < LEVELS.length-1) pace.level++; else pace.spent = true;
+    return true;
+  }
+
   function pixels(c,cap = Infinity) {
-    const k = Math.min(2,window.devicePixelRatio || 1,cap/Math.max(c.clientWidth,c.clientHeight));
+    const k = LEVELS[pace.level]*Math.min(2,window.devicePixelRatio || 1,cap/Math.max(c.clientWidth,c.clientHeight));
     return [Math.max(1,Math.round(c.clientWidth*k)),Math.max(1,Math.round(c.clientHeight*k))];
   }
 
@@ -767,7 +782,7 @@ const { Ring3D, View, Portrait } = (() => {
         const parent = canvas.parentElement;
         if (getComputedStyle(parent).position==="static") parent.style.position = "relative";
         this.button = h("button",{ type:"button",class:"ring-switch",onclick:() => {
-          this.select(!this.active); store.set("view",this.active ? "3d" : "2d");
+          this.insist = true; this.select(!this.active); store.set("view",this.active ? "3d" : "2d");
         }});
         canvas.after(this.button);
         this.resize = new ResizeObserver(() => this.place()); this.resize.observe(parent); this.resize.observe(canvas);
@@ -797,6 +812,12 @@ const { Ring3D, View, Portrait } = (() => {
       if (this.space) this.space.canvas.hidden = !on;
       if (this.button) this.button.textContent = on ? "Сверху" : "3D";
       this.place(); this.redraw();
+    }
+    // Проигрыватель сообщает, сколько прошло между кадрами. Выбор ученика не отменяем.
+    pace(ms) {
+      if (!this.active || !measure(ms,"ring") || !pace.spent || this.insist) return;
+      this.select(false);
+      if (this.button) this.button.title = "Компьютер не успевал рисовать 3D, поэтому показан вид сверху";
     }
     draw(tape,t = 0) {
       this.tape = tape; this.time = t;
@@ -866,10 +887,12 @@ const { Ring3D, View, Portrait } = (() => {
         ctx.restore(); return;
       }
       const now = performance.now();
-      if ((!this.still || this.over) && !this.motion.matches) {
+      if ((!this.still || this.over) && !this.motion.matches && (!pace.calm || this.over)) {
         if (this.last && !(now<this.hold)) this.angle += Math.min(100,now-this.last)*.00038;
         this.last = now;
+        let was = 0;
         const step = t => {
+          if (was) measure(t-was,"face"); was = t;
           if (t-now>=32 && !(t<this.hold)) this.paint();
           else this.raf = requestAnimationFrame(step);
         };

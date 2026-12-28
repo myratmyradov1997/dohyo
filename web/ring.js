@@ -311,8 +311,19 @@ class Show {
   pause() { this.playing = false; cancelAnimationFrame(this.raf); this.onstate(); }
   toggle() { this.playing ? this.pause() : this.play(); }
   seek(t) { if (!this.tape) return; this.t = Math.max(0, Math.min(this.tape.length, t)); this.paint(); }
+  // К соседней строке программы: вперёд или назад по записи.
+  line(way) {
+    if (!this.tape) return;
+    this.pause();
+    const at = f => this.tape.at("a", f).line, end = this.tape.frames - 1;
+    let f = this.frame;
+    if (way > 0) { const was = at(f); while (f < end && at(f) === was) f++; }
+    else { if (f > 0) f--; const was = at(f); while (f > 0 && at(f - 1) === was) f--; }
+    this.seek(f * this.tape.dt);
+  }
   step(now) {
     if (!this.playing) return;
+    if (this.last) this.ring.pace?.(now - this.last);
     if (this.last) this.t += Math.min(0.1, (now - this.last) / 1000) * this.speed;
     this.last = now;
     if (this.t >= this.tape.length) {

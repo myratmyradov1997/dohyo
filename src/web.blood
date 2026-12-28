@@ -65,6 +65,7 @@ const R_ARENA: u32 = 109
 const R_CUP: u32 = 110
 const R_CUP_TAPE: u32 = 111
 const R_DEMO: u32 = 112
+const R_TRIAL: u32 = 113
 const R_JOURNAL: u32 = 126
 const R_IMPORT: u32 = 127
 const R_CLASS: u32 = 120
@@ -86,6 +87,7 @@ pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, move 
         b.add(.Post, "/api/mission/{n}", R_MISSION)?
         b.add(.Post, "/api/fight", R_FIGHT)?
         b.add(.Post, "/api/replay", R_REPLAY)?
+        b.add(.Post, "/api/trial", R_TRIAL)?
         b.add(.Get, "/api/bot/{n}", R_BOT)?
         b.add(.Post, "/api/submit", R_SUBMIT)?
         b.add(.Get, "/api/arena", R_ARENA)?
@@ -116,6 +118,7 @@ pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, move 
             let text = std.sys.Fs.read_text("$dir/журнал.csv") ?? return refuse(404, "Журнал пока пуст.")
             return http.Response.text(200, text).with_content_type("text/csv; charset=utf-8")
         }
+        if id == R_TRIAL { return try_out(hall, req) }
         std.sync.Shared.with_mutex(hall, { mut h => answer(mut h, req) })
     }
 }
@@ -139,6 +142,19 @@ fn run_body(req: http.Request) -> dohyo.hall.RunIn fails { dohyo.hall.No } {
     let q = body<dohyo.hall.RunIn>(req)?
     if q.code.len() > dohyo.py.MAX_SOURCE { fail dohyo.hall.No { status: 400, why: "Программа слишком длинная." } }
     q
+}
+
+/// Пробная серия считается, не задерживая остальных: зал нужен только для проверки права.
+fn try_out(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, req: http.Request) -> http.Response {
+    try {
+        let q = run_body(req)?
+        let token = req.header("x-token") ?? ""
+        let (n, status, why) = std.sync.Shared.with_mutex(hall, { h =>
+            try { (h.may_meet(token, q.foe)?, 200u16, "") } catch { dohyo.hall.No { status, why } => (0u64, status, why.clone()) }
+        })
+        if status != 200 { return refuse(status, why) }
+        json(dohyo.hall.trial(q, n))
+    } catch { dohyo.hall.No { status, why } => refuse(status, why) }
 }
 
 fn answer(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response {

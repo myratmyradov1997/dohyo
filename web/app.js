@@ -3,7 +3,7 @@
 
 const TABS = [["missions", "Миссии"], ["ladder", "Лестница"], ...(window.HOME ? [] : [["friends", "Арена"], ["cup", "Турнир"]])];
 const state = { meta: null, me: null, tab: "missions", task: 0, foe: 0, friend: 0, gear: 1, slots: {}, run: null, busy: false };
-let ring, show, editor, palette, foePortrait, cupTimer;
+let past, ring, show, editor, palette, foePortrait, cupTimer;
 
 const headers = () => ({ "X-Token": state.me?.token || "" });
 const slot = () => state.tab === "missions" ? "m" + state.task : "robot";
@@ -49,8 +49,9 @@ function enter(me) {
   state.task = at < 0 ? 0 : at;
   state.foe = Math.min(me.rank, state.meta.bots.length - 1);
   $("#who").replaceChildren(h("b", {}, me.name), me.group ? ` ${me.group}` : "", h("span", { title: "С этим кодом можно продолжить на другом компьютере" }, `код ${me.pass}`));
-  $("#who").append(window.HOME ? "" : h("a", { href: "/home", download: "Дохё дома.html", title: "Миссии и лестница в одном файле, работает без интернета" }, "Скачать для дома"));
+  $("#who").append(window.HOME ? h("button", { class: "link", onclick: takeAway }, "Сохранить робота для турнира") : h("a", { href: "/home", download: "Дохё дома.html", title: "Миссии и лестница в одном файле, работает без интернета" }, "Скачать для дома"));
   if (window.HOME) $("#who span").remove();
+  past = new Past(me.id);
   if (!editor) build();
   const [tab, n] = location.hash.slice(1).split("/");
   open(TABS.some(t => t[0] === tab) ? tab : at < 0 ? "ladder" : "missions", n);
@@ -69,6 +70,14 @@ function build() {
   editor.onrun = run;
   $("#go").onclick = run;
   $("#play").onclick = () => show.toggle();
+  $("#line-back").onclick = () => show.line(-1);
+  $("#line-next").onclick = () => show.line(1);
+  $("#past").onclick = () => pastDialog(past, slot(), editor.value, state.tab !== "missions", v => {
+    past.keep(slot(), editor.value, state.gear);
+    put(v.code);
+    if (state.tab !== "missions") { state.gear = v.gear; store.set("gear." + state.me.id, v.gear); gears(); if (!state.run) blank(); }
+    say("Версия возвращена.", "good");
+  });
   $("#seek").oninput = e => { show.pause(); show.seek(+e.target.value * (show.tape?.dt || 0)); };
   $("#speed").onclick = e => { show.speed = { 1: 0.25, 0.25: 0.5, 0.5: 2, 2: 1 }[show.speed]; e.target.textContent = String(show.speed).replace(".", ",") + "×"; };
   show.onframe = facts; show.onend = verdict;
@@ -88,6 +97,8 @@ function build() {
   });
   words();
 }
+
+function put(code) { editor.value = code; editor.onchange(code); }
 
 // ---- вкладки и задание ----
 
@@ -168,7 +179,7 @@ function missionBrief() {
     h("div", { class: "text" }, rich(m.text)),
     h("div", { class: "links" },
       h("button", { class: "link", onclick: () => { hint.hidden = !hint.hidden; } }, "Подсказка"),
-      h("button", { class: "link", onclick: () => { editor.value = m.starter; editor.onchange(m.starter); } }, "Вернуть заготовку")),
+      h("button", { class: "link", onclick: () => { past.keep(slot(), editor.value, 1); put(m.starter); } }, "Вернуть заготовку")),
     hint,
   ];
 }
@@ -186,8 +197,8 @@ function ladderBrief() {
         h("h2", {}, b.name, h("small", {}, `${b.rank}, ${KINDS[b.gear].name.toLowerCase()}`)),
         h("div", { class: "text" }, rich(b.about), h("p", {}, "Чтобы пройти дальше, выиграй 3 раунда из 5.")),
         h("div", { class: "links" },
-          me.ladder[state.foe] === 2 && h("button", { class: "link", onclick: readBot }, "Посмотреть его программу"),
-          window.HOME && h("button", { class: "link", onclick: takeAway }, "Сохранить робота для турнира")))),
+          me.ladder[state.foe] === 2 && h("button", { class: "link", onclick: readBot }, "Его программа"),
+          me.rank > 1 && h("button", { class: "link", onclick: trial }, "Проверить на всех")))),
   ];
 }
 
@@ -215,9 +226,31 @@ function takeAway() {
     h("form", { class: "send", onsubmit: e => {
       e.preventDefault();
       const robot = name.value.trim() || state.me.name; store.set("robot", robot);
-      save(`${robot}.py`, robotFile({ name: state.me.name, group: state.me.group, robot, gear: state.gear, code: editor.value })); d.close();
+      save(`${robot}.py`, robotFile({ name: state.me.name, group: state.me.group, robot, gear: state.gear, code: state.tab === "ladder" ? editor.value : state.slots.robot || LADDER_START })); d.close();
     } }, name, h("button", { class: "go small" }, "Сохранить файл")));
   d.showModal();
+}
+
+// Стало ли лучше: новая программа против всех, кого ученик уже победил. Разряд от этого не меняется.
+async function trial() {
+  const d = $("#secret"), code = editor.value, gear = state.gear, foes = state.meta.bots.map((b, i) => i).filter(i => state.me.ladder[i] === 2);
+  const rows = foes.map(i => h("tr", {}, h("td", {}, state.meta.bots[i].name), h("td", { class: "rounds" }, [0, 1, 2, 3, 4].map(k => dot(null, k))), h("td", {}, "…")));
+  const sum = h("p", { class: "say", "aria-live": "polite" }, `${KINDS[gear].name}, по пять раундов с каждым.`);
+  d.replaceChildren(h("h2", {}, "Проверка на всех побеждённых"), sum, h("table", { class: "trial" }, h("tbody", {}, rows)), h("button", { class: "go", onclick: () => d.close() }, "Закрыть"));
+  d.showModal();
+  const lost = [];
+  for (const [k, i] of foes.entries()) {
+    if (!d.open || !rows[k].isConnected) return;
+    try {
+      const r = await api("/api/trial", { code, gear, foe: "bot:" + i }, headers());
+      if (!r.ok) { d.close(); return complain(r.error); }
+      if (!r.won) lost.push(state.meta.bots[i].name);
+      rows[k].children[1].replaceChildren(...r.winners.map((w, n) => dot(w, n)));
+      rows[k].children[2].replaceChildren(r.won ? h("span", { class: "good" }, "победа") : h("button", { class: "link", onclick: () => { d.close(); open("ladder", i + 1); run(); } }, "Посмотреть бой"));
+    } catch (e) { sum.textContent = e.message; sum.className = "say bad"; return; }
+  }
+  sum.className = "say " + (lost.length ? "bad" : "good");
+  sum.textContent = lost.length ? `Эта программа проигрывает тем, кого ты уже побеждал: ${lost.join(", ")}.` : "Побеждает всех, как и раньше.";
 }
 
 async function readBot() {
@@ -250,6 +283,7 @@ async function send(robot) {
   try {
     const r = await api("/api/submit", { code: editor.value, gear: state.gear, robot }, headers());
     if (r.ok === false) return complain(r.error);
+    past.keep("robot", editor.value, state.gear, "отправлен на арену", true);
     state.me = { ...state.me, ...r, slots: state.me.slots };
     say(`${r.robot} на арене.`, "good"); brief();
   } catch (e) { say(e.message, "bad"); }
@@ -289,6 +323,7 @@ async function run() {
     if (state.tab === "missions") {
       const task = state.task, r = await api("/api/mission/" + task, { code }, headers());
       if (!r.ok) return complain(r.error);
+      past.keep("m" + task, code, 1, r.passed ? "выполнено" : "не выполнено", r.passed);
       progress(r.me);
       state.run = { kind: "mission", task, ...r };
       dress();
@@ -299,6 +334,7 @@ async function run() {
       if (state.tab === "friends" && !state.friend) return say("Пока некого вызвать: на арене нет других роботов.", "bad");
       const r = await api("/api/fight", { code, gear, foe }, headers());
       if (!r.ok) return complain(r.error);
+      past.keep("robot", code, gear, `${r.foe} ${r.a}:${r.b}`, r.won);
       state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
       progress(r.me); dress(r.foe_gear);
       ring.names = [state.me.name, r.foe];

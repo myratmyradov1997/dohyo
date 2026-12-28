@@ -366,6 +366,37 @@ pub fn Hall.replay(h: Hall, token: str, q: RunIn) -> std.bytes.Bytes fails { No 
     }
 }
 
+/// Пускает ли лестница ученика к этому сопернику.
+pub fn Hall.may_meet(h: Hall, token: str, foe: str) -> u64 fails { No } {
+    let i = h.index_of(token) ?? fail no(401, "Нужно войти.")
+    if !foe.starts_with("bot:") { fail no(404, "Нет такого соперника.") }
+    let n = std.num.parse_u64(foe[4..]) ?? fail no(404, "Нет такого соперника.")
+    if n >= dohyo.sim.BOTS.len() { fail no(404, "Нет такого соперника.") }
+    if h.players[i].ladder[n] != 2 { fail no(403, "Сначала победи этого соперника в лестнице.") }
+    n
+}
+
+@derive(std.Json)
+struct TrialOut { ok: bool, won: bool, winners: Vec<u64> }
+
+/// Пробная серия: тот же бой, что в лестнице, но без записи, журнала и разряда. Зал для неё не нужен.
+pub fn trial(q: RunIn, n: u64) -> str {
+    try {
+        let mine = dohyo.sim.Fighter { prog: dohyo.py.compile(q.code)?, gear: dohyo.sim.Gear.from_index(q.gear) }
+        let foe = dohyo.sim.bot_fighter(n)?
+        let winners: Vec<u64> = []
+        let wins: u64 = 0
+        for k in 0..dohyo.sim.ROUNDS {
+            let o = dohyo.sim.play(mine, foe, dohyo.sim.LADDER_SEEDS[n], k)
+            if o.winner == 1 { wins += 1 }
+            winners.push(o.winner)
+        }
+        std.json.encode(TrialOut { ok: true, won: wins >= 3, winners })
+    } catch {
+        dohyo.py.Oops { line, col, msg } => broken(dohyo.py.Oops { line, col, msg }),
+    }
+}
+
 /// Программу соперника можно прочитать после победы над ним.
 pub fn Hall.bot_code(h: Hall, token: str, n: u64) -> str fails { No } {
     let i = h.index_of(token) ?? fail no(401, "Нужно войти.")
@@ -593,6 +624,12 @@ test "лестница открывается по порядку, код соп
     assert out.contains("\"won\":true")
     assert h.players[0].rank() == 1
     assert h.bot_code(me.token, 0)?.contains("stop()")
+    // пробная серия даёт тот же счёт и ничего не меняет
+    let n = h.may_meet(me.token, "bot:0")?
+    assert trial(RunIn { code: code.clone() }, n).contains("\"won\":true")
+    let ahead = try { let _ = h.may_meet(me.token, "bot:1")?; "пустил" } catch { No { why, .. } => why.clone() }
+    assert ahead.contains("Сначала победи")
+    assert h.players[0].rank() == 1
 }
 
 test "робот из файла попадает на арену, повторный файл его обновляет" {

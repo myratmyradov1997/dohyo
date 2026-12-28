@@ -38,6 +38,7 @@
       <div class="run">
         <button id="go" class="go">Запустить</button>
         <p id="say" class="say" aria-live="polite"></p>
+        <button id="past" class="link" title="Прежние версии этой программы">Версии</button>
       </div>
     </section>
     <section class="arena">
@@ -45,6 +46,8 @@
       <div class="stage"><canvas id="ring"></canvas><div id="shout" class="shout" aria-live="polite"></div></div>
       <div class="reel">
         <button id="play" class="round" aria-label="Играть"></button>
+        <button id="line-back" class="step" title="К предыдущей строке программы" aria-label="К предыдущей строке программы"></button>
+        <button id="line-next" class="step next" title="К следующей строке программы" aria-label="К следующей строке программы"></button>
         <input id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Перемотка">
         <output id="clock">0,0</output>
         <button id="speed" class="quiet" title="Скорость показа">1×</button>
@@ -66,6 +69,7 @@
 <script src="/editor.js"></script>
 <script src="/palette.js"></script>
 <script src="/cup.js"></script>
+<script src="/past.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

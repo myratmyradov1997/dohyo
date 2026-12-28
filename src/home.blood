@@ -34,6 +34,11 @@ fn reply(mut h: dohyo.hall.Hall, q: Ask) -> std.bytes.Bytes fails { dohyo.hall.N
     if q.path == "/api/check" { return bytes(dohyo.hall.check(run_body(q)?)) }
     if q.path == "/api/fight" { return h.fight(q.token, run_body(q)?)? }
     if q.path == "/api/replay" { return h.replay(q.token, run_body(q)?)? }
+    if q.path == "/api/trial" {
+        let r = run_body(q)?
+        let n = h.may_meet(q.token, r.foe)?
+        return bytes(dohyo.hall.trial(r, n))
+    }
     if q.path.starts_with("/api/mission/") { return h.mission(q.token, tail(q.path, 13)?, run_body(q)?)? }
     if q.path.starts_with("/api/bot/") { return bytes(std.json.encode(h.bot_code(q.token, tail(q.path, 9)?)?)) }
     fail dohyo.hall.No { status: 404, why: "Дома этого нет." }
