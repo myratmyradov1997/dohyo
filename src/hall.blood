@@ -583,6 +583,36 @@ pub fn Hall.cup_tape(h: Hall, duel: u64, round: u64) -> std.bytes.Bytes fails { 
     dohyo.sim.record_round(c.entrants[d.a].fighter, c.entrants[d.b].fighter, d.seed, round).1
 }
 
+@derive(std.Json)
+struct Bout { foe: u64, taken: u64, given: u64 }
+
+/// Все бои одного робота в круге: с кем и с каким счётом.
+pub fn Hall.bouts(h: Hall, i: u64) -> str {
+    let out: Vec<Bout> = []
+    for r in h.cup.results {
+        if r.0 == i { out.push(Bout { foe: r.1, taken: r.2, given: r.3 }) }
+        if r.1 == i { out.push(Bout { foe: r.0, taken: r.3, given: r.2 }) }
+    }
+    std.json.encode(out)
+}
+
+@derive(std.Json)
+struct Series { a: u64, b: u64, winners: Vec<u64> }
+
+pub fn Hall.bout(h: Hall, i: u64, j: u64) -> str fails { No } {
+    let c = h.cup
+    let (a, b) = c.met(i, j) ?? fail no(404, "Этот бой ещё не сыгран.")
+    let winners: Vec<u64> = []
+    for k in 0..dohyo.sim.ROUNDS { winners.push(dohyo.sim.play(c.entrants[a].fighter, c.entrants[b].fighter, c.pair_seed(a, b), k).winner) }
+    std.json.encode(Series { a, b, winners })
+}
+
+pub fn Hall.bout_tape(h: Hall, i: u64, j: u64, round: u64) -> std.bytes.Bytes fails { No } {
+    let c = h.cup
+    let (a, b) = c.met(i, j) ?? fail no(404, "Этот бой ещё не сыгран.")
+    dohyo.sim.record_round(c.entrants[a].fighter, c.entrants[b].fighter, c.pair_seed(a, b), std.num.min(round, dohyo.sim.ROUNDS - 1)).1
+}
+
 fn ready_hall() -> Hall { Hall.new(42) }
 
 test "вход: новое имя, занятое имя, возвращение по коду" {

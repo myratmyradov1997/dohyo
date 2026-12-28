@@ -112,6 +112,7 @@ function open(tab, n) {
   $("#tabs").replaceChildren(...TABS.map(([id, title]) => h("button", { class: id === tab ? "on" : "", onclick: () => open(id) }, title)));
   const cup = tab === "cup";
   $(".desk").hidden = cup; $(".arena").hidden = cup; $("#cup").hidden = !cup;
+  $("#palette").hidden = cup; $("#words-open").hidden = cup; $(".work").classList.toggle("whole", cup);
   clearInterval(cupTimer);
   if (cup) { show.pause(); watchCup(); return; }
   $("#gears").hidden = tab === "missions";
@@ -461,7 +462,9 @@ async function watchCup() {
       const c = await api("/api/cup");
       if (c.version === version) return;
       version = c.version;
-      box.replaceChildren(...(c.stage === "idle" ? [h("h2", {}, "Турнир ещё не начался"), h("p", {}, "Его запускает учитель. Чтобы участвовать, отправь робота на арену.")] : [cupTable(c, state.me.id), cupBracket(c)]));
+      box.replaceChildren(...(c.stage === "idle" ? [h("h2", {}, "Турнир ещё не начался"), h("p", {}, "Его запускает учитель. Чтобы участвовать, отправь робота на арену.")] : [
+        h("div", {}, cupTable(c, state.me.id, i => Bouts.robot(c, i).catch(e => say(e.message, "bad"))), h("p", { class: "legend" }, "Нажми на робота, и увидишь все его бои.")),
+        cupBracket(c, i => Bouts.duel(c, i))]));
     } catch (e) { box.replaceChildren(h("p", {}, e.message)); version = -1; }
   };
   await tick();

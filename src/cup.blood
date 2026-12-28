@@ -22,6 +22,8 @@ pub struct Cup {
     pairs: Vec<(u64, u64)> = []
     done: u64 = 0
     last: Vec<(u64, u64, u64)> = []
+    /// Сыгранные пары круга: первый, второй и выигранные ими раунды.
+    results: Vec<(u64, u64, u64, u64)> = []
     /// Места после круга: индексы участников от первого к последнему.
     order: Vec<u64> = []
     duels: Vec<Duel> = []
@@ -83,11 +85,18 @@ pub fn Cup.take(mut c: Cup, pairs: Vec<(u64, u64)>, scores: Vec<dohyo.sim.Score>
         c.rows[a] = ra
         c.rows[b] = rb
         c.last.push((a, b, s.winner()))
+        c.results.push((a, b, s.a, s.b))
         c.done += 1
     }
     c.version += 1
     c.rank()
     if c.done >= c.pairs.len() { c.stage = .Playoff; c.bracket() }
+}
+
+/// Сыгранный в круге бой двух роботов: кто был первым, кто вторым.
+pub fn Cup.met(c: Cup, i: u64, j: u64) -> Option<(u64, u64)> {
+    for r in c.results { if (r.0 == i && r.1 == j) || (r.0 == j && r.1 == i) { return .Some((r.0, r.1)) } }
+    .None
 }
 
 /// Больше очков, потом разница раундов, потом выигранные раунды.
@@ -216,6 +225,13 @@ test "турнир соперников: побеждает кто-то из с�
     assert c.duels.len() == 8
     assert c.podium()[0] >= 7
     assert c.shown == 0
+    assert c.results.len() == 45
+    // повтор любого боя круга даёт тот же счёт, что в таблице
+    for r in [c.results[0], c.results[44]] {
+        let (a, b) = c.met(r.1, r.0) ?? (99, 99)
+        let s = dohyo.sim.series(c.entrants[a].fighter, c.entrants[b].fighter, c.pair_seed(a, b))
+        assert s.a == r.2 && s.b == r.3
+    }
     for _ in 0..9 { c.reveal() }
     assert c.stage is .Over
 }

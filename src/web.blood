@@ -66,6 +66,9 @@ const R_CUP: u32 = 110
 const R_CUP_TAPE: u32 = 111
 const R_DEMO: u32 = 112
 const R_TRIAL: u32 = 113
+const R_BOUTS: u32 = 114
+const R_BOUT: u32 = 115
+const R_BOUT_TAPE: u32 = 116
 const R_JOURNAL: u32 = 126
 const R_IMPORT: u32 = 127
 const R_CLASS: u32 = 120
@@ -93,6 +96,9 @@ pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, move 
         b.add(.Get, "/api/arena", R_ARENA)?
         b.add(.Get, "/api/cup", R_CUP)?
         b.add(.Get, "/api/cup/{duel}/{round}", R_CUP_TAPE)?
+        b.add(.Get, "/api/bouts/{i}", R_BOUTS)?
+        b.add(.Get, "/api/bouts/{i}/{j}", R_BOUT)?
+        b.add(.Get, "/api/bouts/{i}/{j}/{round}", R_BOUT_TAPE)?
         b.add(.Get, "/api/demo", R_DEMO)?
         b.add(.Get, "/api/journal", R_JOURNAL)?
         b.add(.Get, "/api/class", R_CLASS)?
@@ -177,6 +183,9 @@ fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { doh
         R_ARENA => json(h.arena()),
         R_CUP => json(h.cup_state(teacher)),
         R_CUP_TAPE => raw(h.cup_tape(number(req, 0)?, number(req, 1)?)?),
+        R_BOUTS => json(h.bouts(number(req, 0)?)),
+        R_BOUT => json(h.bout(number(req, 0)?, number(req, 1)?)?),
+        R_BOUT_TAPE => raw(h.bout_tape(number(req, 0)?, number(req, 1)?, number(req, 2)?)?),
         R_DEMO => raw(demo() ?? fail dohyo.hall.No { status: 500, why: "Показательный бой не состоялся." }),
         R_CLASS => json(h.class()),
         R_PUPIL => json(h.pupil_code(number(req, 0)?)?),

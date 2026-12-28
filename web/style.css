@@ -144,6 +144,8 @@ code { font-family: var(--code); font-size: .92em; background: #eef1f6; padding:
 .garage canvas { width: min(34rem, 60vw); height: min(25rem, 48vh); border-radius: 12px; background: var(--night); cursor: grab; }
 .garage .names { display: grid; align-content: start; gap: .15rem; } .garage h3 { font-size: .85rem; color: var(--soft); margin-top: .5rem; }
 .garage .names button { text-align: left; padding: .25rem .6rem; border-radius: 6px; } .garage .names button:hover { background: #eef1f6; } .garage .names button.on { background: var(--ink); color: #fff; }
+.bouts { grid-template-columns: 15rem minmax(0, 1fr); } .bouts .names { max-height: 66vh; overflow: auto; } .bouts .names button { display: flex; justify-content: space-between; gap: .6rem; } .bouts .names em { font-style: normal; font-variant-numeric: tabular-nums; } .bouts .names .good { color: var(--good); } .bouts .names .bad { color: var(--bad); } .bouts .on em { color: inherit !important; }
+.bouts .arena { border-radius: 12px; overflow: hidden; } .bouts .pit { position: relative; margin: 0 -1.2rem; display: grid; place-items: center; } .secret:has(.bouts) { width: min(60rem, 94vw); max-width: none; } .bouts canvas { width: min(24rem, 52vh); height: min(24rem, 52vh); } .bouts .space { width: 100%; }
 .garage .text { min-height: 6rem; max-width: 34rem; margin-top: .6rem; }
 
 /* ринг */
@@ -212,6 +214,8 @@ tr.hot td { background: #fff0c2; } tr.mine td { background: #e1ecfd; } tr.cut td
 .duel small, .duel em { color: var(--soft); font-style: normal; font-size: .85rem; }
 .duel span { display: flex; justify-content: space-between; }
 .duel .won { font-weight: 700; }
+.work.whole { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); } .palette[hidden], #words-open[hidden] { display: none; }
+.duel .link { justify-self: start; font-size: .9rem; }
 .duel.live { outline: 3px solid var(--east); }
 .podium { display: grid; gap: .5rem; margin-bottom: 1.4rem; }
 .podium div { display: grid; grid-template-columns: auto 1fr; column-gap: .9rem; align-items: center; background: var(--paper); border-radius: 8px; padding: .6rem .9rem; }

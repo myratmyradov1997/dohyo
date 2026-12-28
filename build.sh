@@ -24,6 +24,8 @@ wasm
 python3 tools/pack.py
 [[ "$1" == fast ]] || blood test
 blood build -o build/dohyo
+# первый запуск нового файла macOS проверяет несколько секунд: пусть это случится здесь
+build/dohyo missions > /dev/null
 if [[ "$1" == dist ]]; then
   out="dist/Дохё"
   mkdir -p "$out"
