@@ -42,6 +42,7 @@ function paint() {
       h("a", { class: "quiet", href: "/report#" + pin, target: "_blank" }, "Отчёт по попыткам"),
       h("p", { id: "note", class: "say bad", "aria-live": "polite" })),
     h("section", { class: "cupbox" }, cupTools(sent, bots)),
+    holdTools(),
     rows.length ? h("div", { class: "scroll" }, h("table", { class: "class" },
       h("thead", {}, h("tr", {}, h("th", {}, "Ученик"), h("th", {}, "Код"), meta.missions.map((m, i) => h("th", { class: "n", title: m.title }, String(i + 1))), h("th", {}, "Разряд"), h("th", {}, "Робот на арене"), h("th", {}, "Был"))),
       h("tbody", {}, rows.map(p => {
@@ -73,6 +74,15 @@ function cupTools(sent, bots) {
   ];
 }
 
+// Пауза у всех сразу: страницы учеников закрыты, пока учитель не отпустит.
+let note = "";
+function holdTools() {
+  const send = async on => { try { await api("/api/hold", { on, note }, secret()); await load(); } catch (e) { $("#note").textContent = e.message; } };
+  if (data.held) return h("section", { class: "holdbox on" }, h("b", {}, "Экраны учеников на паузе"), data.note && h("span", {}, data.note), h("button", { class: "go", onclick: () => { note = ""; send(false); } }, "Продолжить работу"));
+  return h("form", { class: "holdbox", onsubmit: e => { e.preventDefault(); document.activeElement.blur(); send(true); } },
+    h("button", { class: "quiet" }, "Внимание на доску"), h("input", { id: "hold-note", value: note, maxLength: 140, placeholder: "Что написать ученикам, можно оставить пустым", "aria-label": "Сообщение ученикам", oninput: e => { note = e.target.value; } }));
+}
+
 async function act(what, body) {
   try { await api("/api/cup/" + what, body, secret()); await load(); } catch (e) { $("#note").textContent = e.message; }
 }
@@ -92,6 +102,33 @@ async function bring(files) {
   d.showModal();
 }
 
+// Программа ученика в действии: учитель видит то же, что ученик, а в коде подсвечена выполняемая строка.
+let watching;
+async function watchPupil(p, s, code, place) {
+  watching?.pause(); watching?.load(null);
+  document.querySelectorAll(".case.on").forEach(x => { if (!x.contains(place)) { x.classList.remove("on"); x.lastChild.replaceChildren(); } });
+  try {
+    const r = await api(`/api/class/${p.id}/run`, { key: s.key }, secret()), rows = [...code.children];
+    rows.forEach(x => x.className = "");
+    if (!r.ok) { rows[r.error.line - 1]?.classList.add("wrong"); place.replaceChildren(h("p", { class: "say bad" }, `Строка ${r.error.line}: ${r.error.msg}`)); return; }
+    const canvas = h("canvas"), task = s.key === "robot" ? null : +s.key.slice(1), fight = r.foe >= 0;
+    const play = h("button", { class: "round", "aria-label": "Играть или пауза", onclick: () => show.toggle() }), seek = h("input", { type: "range", min: 0, max: r.tape.frames - 1, step: 1, value: 0, "aria-label": "Перемотка", oninput: () => { show.pause(); show.seek(+seek.value * show.tape.dt); } });
+    const step = (way, name) => h("button", { class: "step" + (way > 0 ? " next" : ""), title: name, "aria-label": name, onclick: () => show.line(way) });
+    place.closest(".case").classList.add("on");
+    place.replaceChildren(h("div", { class: "arena" }, h("div", { class: "pit" }, canvas), h("div", { class: "reel" }, play, step(-1, "К предыдущей строке"), step(1, "К следующей строке"), seek)), h("p", { class: "say " + (r.passed ? "good" : "bad") }, rich(r.say)));
+    const ring = new View(canvas, meta), show = watching = new Show(ring);
+    Object.assign(ring, { marks: task == null ? [] : meta.missions[task].marks, foe: fight ? "robot" : task == null ? "robot" : meta.missions[task].foe, names: [p.robot && task == null ? p.robot : p.name, fight ? meta.bots[r.foe].name : ""], gears: [r.gear, fight ? meta.bots[r.foe].gear : 1], skins: [null, fight ? r.foe : null], rays: [true, false] });
+    show.onstate = () => play.classList.toggle("on", show.playing);
+    show.onframe = f => {
+      seek.value = f; const now = show.tape?.at("a", f).line || 0;
+      rows.forEach((x, i) => x.classList.toggle("now", i + 1 === now));
+      const row = rows[now - 1]; if (row && code.scrollHeight > code.clientHeight) code.scrollTop = row.offsetTop - code.offsetTop - code.clientHeight / 2;
+    };
+    show.load(r.tape);
+  } catch (e) { place.replaceChildren(h("p", { class: "say bad" }, e.message)); }
+}
+$("#card").addEventListener("close", () => { watching?.pause(); watching?.load(null); watching = null; });
+
 async function card(p) {
   const d = $("#card"), slots = await api("/api/class/" + p.id, undefined, secret()).catch(() => []);
   const title = k => k === "robot" ? "Робот для лестницы и арены" : `Миссия ${+k.slice(1) + 1}. ${meta.missions[+k.slice(1)].title}`;
@@ -101,7 +138,10 @@ async function card(p) {
   } }, "Удалить ученика");
   slots.sort((a, b) => (a.key === "robot") - (b.key === "robot") || a.key.localeCompare(b.key));
   d.replaceChildren(h("h2", {}, p.name, " ", h("small", {}, p.group)), h("p", {}, `Код для входа с другого компьютера: ${p.pass}`),
-    ...(slots.length ? slots.map(s => h("details", { open: s.key === p.streak_key }, h("summary", {}, title(s.key)), h("pre", {}, s.code))) : [h("p", {}, "Программ пока нет.")]),
+    ...(slots.length ? slots.map(s => {
+      const code = h("pre", {}, s.code.replace(/\n$/, "").split("\n").map(t => h("span", {}, t + "\n"))), place = h("div");
+      return h("details", { open: s.key === p.streak_key }, h("summary", {}, title(s.key)), h("div", { class: "case" }, code, place), h("button", { class: "quiet", onclick: () => watchPupil(p, s, code, place) }, s.key === "robot" ? "Показать бой" : "Показать заезд"));
+    }) : [h("p", {}, "Программ пока нет.")]),
     h("div", { class: "row" }, h("button", { class: "go", onclick: () => d.close() }, "Закрыть"), remove));
   d.showModal();
 }

@@ -125,6 +125,24 @@ function open(tab, n) {
   blank();
 }
 
+// ---- связь с учителем: «Внимание на доску» и начало турнира ----
+
+let silent = 0, held = false, wasCup = "idle";
+async function pulse() {
+  const d = $("#hold");
+  try {
+    const p = await api("/api/pulse"); silent = 0; held = p.held;
+    if (p.held) {
+      if (!d.open) { show?.pause(); document.activeElement?.blur(); d.showModal(); }
+      d.replaceChildren(h("b", {}, "Внимание на доску"), h("p", {}, p.note || "Учитель скажет, когда продолжить. Программа сохранена."));
+    } else if (d.open) d.close();
+    const live = p.cup === "circle" || p.cup === "playoff";
+    $("#tabs").classList.toggle("live", live);
+    if (live && wasCup === "idle" && state.me && state.tab !== "cup") say("Турнир начался! Он на вкладке «Турнир».", "good");
+    wasCup = live ? p.cup : "idle";
+  } catch { if (++silent > 2) { held = false; d.close(); } } // связь пропала: никого не держим взаперти
+}
+
 const LADDER_START = `# Робот ищет соперника, но толкает слабо
 # и не видит белую линию. Улучши его!
 while True:
@@ -181,7 +199,7 @@ function missionBrief() {
     h("h2", {}, m.title),
     h("div", { class: "text" }, rich(m.text)),
     h("div", { class: "links" },
-      h("button", { class: "link", onclick: () => { hint.hidden = !hint.hidden; } }, "Подсказка"),
+      h("button", { class: "link", onclick: () => { hint.hidden = !hint.hidden; hint.scrollIntoView({ block: "nearest" }); } }, "Подсказка"),
       h("button", { class: "link", onclick: () => { past.keep(slot(), editor.value, 1); put(m.starter); } }, "Вернуть заготовку")),
     hint,
   ];
@@ -190,6 +208,8 @@ function missionBrief() {
 // Лестница набрана как бандзукэ — афиша турнира сумо: чем выше разряд, тем крупнее имя.
 function ladderBrief() {
   const { bots } = state.meta, me = state.me, b = bots[state.foe], face = h("canvas", { title: "Покрути робота", "aria-hidden": "true" });
+  // места мало: подсказка встаёт на место описания
+  const about = h("div", { class: "text" }, rich(b.about), h("p", {}, "Чтобы пройти дальше, выиграй 3 раунда из 5.")), hint = h("div", { class: "hint", hidden: true }, rich(b.hint));
   foePortrait = new Portrait(face, { gear: b.gear, skin: state.foe, side: 1 });
   return [
     h("div", { class: "banzuke" }, bots.map((x, i) => h("button", {
@@ -198,9 +218,10 @@ function ladderBrief() {
     h("div", { class: "rival" }, face,
       h("div", {},
         h("h2", {}, b.name, h("small", {}, `${b.rank}, ${KINDS[b.gear].name.toLowerCase()}`)),
-        h("div", { class: "text" }, rich(b.about), h("p", {}, "Чтобы пройти дальше, выиграй 3 раунда из 5.")),
+        about, hint,
         h("div", { class: "links" },
           me.ladder[state.foe] === 2 && h("button", { class: "link", onclick: readBot }, "Его программа"),
+          me.ladder[state.foe] !== 2 && h("button", { class: "link", onclick: e => { about.hidden = hint.hidden; hint.hidden = !hint.hidden; e.target.textContent = hint.hidden ? "Подсказка" : "Описание"; } }, "Подсказка"),
           me.rank > 1 && h("button", { class: "link", onclick: trial }, "Проверить на всех")))),
   ];
 }
@@ -478,6 +499,9 @@ async function watchCup() {
 (async () => {
   try {
     state.meta = await api("/api/meta");
+    if (!window.HOME) { const d = $("#hold"); // второй Escape браузер отменить не даёт, поэтому окно открываем снова
+      d.addEventListener("cancel", e => e.preventDefault()); d.addEventListener("close", () => { if (held) { d.showModal(); d.focus(); } });
+      document.addEventListener("keydown", e => { if (held && e.key === "Escape") e.preventDefault(); }, true); pulse(); setInterval(pulse, 3000); }
     const token = store.get("token");
     if (!token) return gate();
     try { enter(await api("/api/me", undefined, { "X-Token": token })); } catch (e) { if (e.status === 401) gate(); else throw e; }

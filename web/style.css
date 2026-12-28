@@ -280,6 +280,13 @@ a.quiet { color: inherit; text-decoration: none; }
 .past .names small { display: block; font-size: .8rem; font-weight: 400; } .past .names .good, .trial .good { color: var(--good); } .past .names .bad { color: var(--bad); } .past .names .on small { color: inherit; }
 .version pre { max-height: 46vh; margin: 0 0 .6rem; } .version pre span { display: block; } .version .old { background: #fbdcd8; } .version .new { background: #d8f1df; } .version .legend { margin: 0 0 .8rem; }
 .trial { width: 100%; border-collapse: collapse; margin: .6rem 0 1rem; } .trial td { padding: .35rem .6rem .35rem 0; border-bottom: 1px solid var(--line); } .trial .rounds { display: flex; gap: .3rem; }
+.hold { width: min(44rem, 90vw); padding: 3rem 2rem; text-align: center; font-size: 1.3rem; } .hold:focus-visible { outline: 0; } .hold b { font: 700 2.4rem var(--head); } .hold::backdrop { background: rgba(12, 18, 36, .93); }
+#tabs.live button:last-child::after { content: ""; display: inline-block; width: .55rem; height: .55rem; margin-left: .4rem; border-radius: 50%; background: var(--east); }
+.holdbox { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; } .holdbox input { flex: 1; min-width: 12rem; padding: .5em .7em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.holdbox.on { background: #fff3cf; border-radius: 10px; padding: .8rem 1.2rem; } .holdbox.on .go { margin-left: auto; }
+.secret:has(.case) { width: min(66rem, 94vw); max-width: none; } .case { margin-bottom: .6rem; } .case.on { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 1rem; } .case pre { max-height: 60vh; } .case pre span { display: block; } .case .now { background: #ffe9a8; } .case .wrong { background: #fbdcd8; }
+.case .arena { border-radius: 12px; overflow: hidden; } .case .pit { position: relative; display: grid; place-items: center; margin: 0 -1.2rem; } .case canvas { width: min(20rem, 42vh); height: min(20rem, 42vh); } .case .space { width: 100%; }
+@media (max-width: 800px) { .case.on { grid-template-columns: minmax(0, 1fr); } }
 @media print { .report .tools, .report .bar { display: none; } .report section { break-inside: avoid; } }
 
 /* большой экран */

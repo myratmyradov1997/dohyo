@@ -8,7 +8,7 @@ const JSON: str = "application/json; charset=utf-8"
 struct MissionInfo { title: str, topic: str, text: str, hint: str, starter: str, variants: u64, marks: Vec<Vec<f64>>, scene: Vec<f64>, foe: str }
 
 @derive(std.Json)
-struct BotInfo { rank: str, name: str, about: str, gear: u64 }
+struct BotInfo { rank: str, name: str, about: str, hint: str, gear: u64 }
 
 @derive(std.Json)
 struct WordInfo { name: str, home: str, help: str }
@@ -29,7 +29,7 @@ pub fn meta() -> str {
     let bots: Vec<BotInfo> = []
     for i in 0..dohyo.sim.BOTS.len() {
         let b = dohyo.sim.BOTS[i]
-        bots.push(BotInfo { rank: b.rank.clone(), name: b.name.clone(), about: b.about.clone(), gear: b.gear.index() })
+        bots.push(BotInfo { rank: b.rank.clone(), name: b.name.clone(), about: b.about.clone(), hint: b.hint.clone(), gear: b.gear.index() })
     }
     let words: Vec<WordInfo> = []
     for i in 0..dohyo.py.NATIVES.len() {
@@ -65,6 +65,7 @@ const R_ARENA: u32 = 109
 const R_CUP: u32 = 110
 const R_CUP_TAPE: u32 = 111
 const R_DEMO: u32 = 112
+const R_PULSE: u32 = 117
 const R_TRIAL: u32 = 113
 const R_BOUTS: u32 = 114
 const R_BOUT: u32 = 115
@@ -77,6 +78,8 @@ const R_REMOVE: u32 = 122
 const R_CUP_START: u32 = 123
 const R_CUP_NEXT: u32 = 124
 const R_CUP_STOP: u32 = 125
+const R_HOLD: u32 = 128
+const R_PUPIL_RUN: u32 = 129
 
 pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, move dir: str): http.App needs { std.sys.Fs } {
     let about: str = meta()
@@ -100,6 +103,9 @@ pub layer Web(hall: view std.sync.Shared<std.sync.Mutex<dohyo.hall.Hall>>, move 
         b.add(.Get, "/api/bouts/{i}/{j}", R_BOUT)?
         b.add(.Get, "/api/bouts/{i}/{j}/{round}", R_BOUT_TAPE)?
         b.add(.Get, "/api/demo", R_DEMO)?
+        b.add(.Get, "/api/pulse", R_PULSE)?
+        b.add(.Post, "/api/hold", R_HOLD)?
+        b.add(.Post, "/api/class/{id}/run", R_PUPIL_RUN)?
         b.add(.Get, "/api/journal", R_JOURNAL)?
         b.add(.Get, "/api/class", R_CLASS)?
         b.add(.Post, "/api/import", R_IMPORT)?
@@ -187,6 +193,9 @@ fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { doh
         R_BOUT => json(h.bout(number(req, 0)?, number(req, 1)?)?),
         R_BOUT_TAPE => raw(h.bout_tape(number(req, 0)?, number(req, 1)?, number(req, 2)?)?),
         R_DEMO => raw(demo() ?? fail dohyo.hall.No { status: 500, why: "Показательный бой не состоялся." }),
+        R_PULSE => json(h.pulse()),
+        R_HOLD => { h.hold(body<dohyo.hall.HoldIn>(req)?); json(h.pulse()) },
+        R_PUPIL_RUN => raw(h.pupil_run(number(req, 0)?, body<dohyo.hall.PupilRunIn>(req)?)?),
         R_CLASS => json(h.class()),
         R_PUPIL => json(h.pupil_code(number(req, 0)?)?),
         R_IMPORT => json(h.bring(body<dohyo.hall.ImportIn>(req)?)?),
