@@ -6,6 +6,8 @@ const state = { meta: null, me: null, tab: "missions", task: 0, foe: 0, friend: 
 let past, ring, show, editor, palette, foePortrait, cupTimer;
 
 const headers = () => ({ "X-Token": state.me?.token || "" });
+// в лестнице и на арене дерётся робот под своим именем, в миссиях — ученик
+const mine = () => state.tab !== "missions" && state.me.robot || state.me.name;
 const slot = () => state.tab === "missions" ? "m" + state.task : "robot";
 
 // ---- вход ----
@@ -146,7 +148,7 @@ function blank() {
   ring.scene = fight ? [-0.24, 0, 0, 0.24, 0, Math.PI] : m.scene;
   ring.foe = fight ? "robot" : m.foe;
   dress();
-  ring.names = [state.me.name, state.tab === "friends" ? "" : state.meta.bots[ring.skins[1] ?? 0].name];
+  ring.names = [mine(), state.tab === "friends" ? state.rivalName || "" : state.meta.bots[ring.skins[1] ?? 0].name];
   show.load(null);
   $("#shout").replaceChildren();
   $("#score").replaceChildren(h("p", { class: "idle" }, state.tab === "missions" ? state.meta.missions[state.task].topic : "Пять раундов с разных стартовых позиций"));
@@ -274,7 +276,9 @@ async function friendsBrief(box) {
     const all = await api("/api/arena");
     const others = all.filter(x => x.id !== me.id).sort((a, b) => b.rank - a.rank);
     if (!others.some(x => x.id === state.friend)) state.friend = others[0]?.id || 0;
-    const paint = () => list.replaceChildren(...(others.length ? others.map(x => h("button", { class: x.id === state.friend ? "on" : "", onclick: () => { state.friend = x.id; state.rivalName = x.robot; paint(); } },
+    state.rivalName = others.find(x => x.id === state.friend)?.robot || "";
+    if (!state.run && state.tab === "friends") blank();
+    const paint = () => list.replaceChildren(...(others.length ? others.map(x => h("button", { class: x.id === state.friend ? "on" : "", onclick: () => { state.friend = x.id; state.rivalName = x.robot; paint(); blank(); } },
       h("b", {}, x.robot), h("span", {}, `${x.name}${x.group ? ", " + x.group : ""}`), h("small", {}, x.rank ? state.meta.bots[x.rank - 1].rank : "новичок"))) : [h("p", {}, "Пока здесь пусто. Твой робот может стать первым.")]));
     paint();
   } catch (e) { list.replaceChildren(h("p", {}, e.message)); }
@@ -338,7 +342,7 @@ async function run() {
       past.keep("robot", code, gear, `${r.foe} ${r.a}:${r.b}`, r.won);
       state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
       progress(r.me); dress(r.foe_gear);
-      ring.names = [state.me.name, r.foe];
+      ring.names = [mine(), r.foe];
       if (r.won && state.run.bot != null) brief();
       scoreboard(); start(r.tape);
     }
@@ -361,7 +365,7 @@ function start(tape) {
 function scoreboard() {
   const r = state.run;
   $("#score").replaceChildren(
-    h("b", { class: "side east" }, state.me.robot || state.me.name),
+    h("b", { class: "side east" }, mine()),
     h("div", { class: "tally" }, h("strong", { class: "east" }, String(r.a)), ":", h("strong", { class: "west" }, String(r.b))),
     h("b", { class: "side west" }, r.foe),
     h("div", { class: "rounds" }, "Раунды", r.rounds.map((x, i) => h("button", { class: `dot ${SIDES[x.winner]}${i === r.round ? " on" : ""}`, onclick: () => watch(i), title: roundText(i), "aria-label": roundText(i) }, dotText(x.winner, i)))));
@@ -369,7 +373,7 @@ function scoreboard() {
 
 function roundText(i) {
   const r = state.run, o = r.rounds[i];
-  return o.winner ? `Раунд ${i + 1}: ${o.winner === 1 ? state.me.robot || state.me.name : r.foe} ${REASONS[o.reason]}` : `Раунд ${i + 1}: ничья, ${REASONS[o.reason]}`;
+  return o.winner ? `Раунд ${i + 1}: ${o.winner === 1 ? mine() : r.foe} ${REASONS[o.reason]}` : `Раунд ${i + 1}: ничья, ${REASONS[o.reason]}`;
 }
 
 async function watch(i) {

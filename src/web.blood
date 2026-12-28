@@ -244,6 +244,7 @@ pub fn open(o: Options) -> dohyo.hall.Hall needs { std.sys.Host } fails { std.sy
     if !std.sys.Fs.exists(log)? { std.sys.Fs.write_atomic(log, std.bytes.of_str(CSV_HEAD)[..])? }
     let seed = std.sys.Clock.wall().ns.to_u64() ^ std.sys.Clock.now()
     let h = dohyo.hall.Hall.new(seed)
+    h.now = std.sys.Clock.wall().ns / 1000000
     let file = "${o.dir}/зал.json"
     if std.sys.Fs.exists(file)? {
         try { h.restore(std.sys.Fs.read_text(file)?)? } catch {

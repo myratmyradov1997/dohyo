@@ -23,7 +23,7 @@ code { font-family: var(--code); font-size: .92em; background: #eef1f6; padding:
 .go:disabled { opacity: .5; }
 .go.small { padding: .5em .9em; }
 .quiet { padding: .4em .8em; border-radius: 8px; border: 1px solid currentColor; }
-.link { color: var(--west); text-decoration: underline; text-underline-offset: 3px; }
+.link { text-align: left; color: var(--west); text-decoration: underline; text-underline-offset: 3px; }
 .say { min-height: 1.45em; }
 .say.bad, .gate .say { color: var(--bad); }
 .say.good { color: var(--good); font-weight: 600; }
@@ -224,13 +224,19 @@ tr.hot td { background: #fff0c2; } tr.mine td { background: #e1ecfd; } tr.cut td
 .podium .p1 { background: var(--ink); color: #fff; } .podium .p1 i { color: #ffc53d; } .podium .p1 b { font-size: 1.7rem; } .podium .p1 span { color: var(--fog); }
 .lost { padding: 3rem; font-size: 1.2rem; }
 
+.bar .quiet, .who { white-space: nowrap; } .who { min-width: 0; display: flex; } .who b { overflow: hidden; text-overflow: ellipsis; margin-right: .3em; } .send { flex-wrap: wrap; } .send input { min-width: 0; flex: 0 1 14rem; }
+@media (min-width: 901px) and (max-width: 1100px) {
+  .bar { gap: .9rem; } .bar .quiet { padding: .35em .6em; font-size: .92rem; } .who a { display: none; }
+  .gears button { grid-template-columns: 2.6rem minmax(0, 1fr); gap: .4rem; } .gears canvas { width: 2.6rem; height: 2.6rem; } .gears b { font-size: .92rem; } .scale { font-size: .72rem; } .scale i { flex-basis: 1.9rem; }
+  .banzuke b { height: 5rem; } .banzuke .r9 b { font-size: 1.5rem; } .rival { grid-template-columns: 5rem minmax(0, 1fr); gap: .7rem; } .rival canvas { width: 5rem; height: 5rem; } .brief { max-height: 54%; } .rival .text { font-size: .92rem; line-height: 1.35; }
+}
 @media (max-width: 1100px) { .palette { display: none; } .work { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } #words-open[aria-expanded=true] { background: none; color: inherit; } }
 @media (max-width: 900px) {
   #app, html, body { height: auto; }
   .bar { flex-wrap: wrap; height: auto; padding: .5rem .8rem; gap: .4rem .8rem; }
   #tabs { order: 3; flex: 1 0 100%; height: 2.6rem; overflow-x: auto; }
   #tabs button { padding: 0 .6rem; }
-  .who { margin-left: auto; }
+  .who { margin-left: 0; max-width: 100%; }
   .work, .no-palette .work, .cup, .gate { grid-template-columns: minmax(0, 1fr); }
   .brief { max-height: none; }
   .editor { height: 340px; flex: none; }
