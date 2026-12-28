@@ -844,14 +844,14 @@ const { Ring3D, View, Portrait } = (() => {
       this.hover = e => {
         if (e.pointerType!=="mouse") return;
         this.over = e.type==="pointerenter";
-        if (this.still) this.change();
+        this.since = performance.now(); this.change();
       };
       canvas.addEventListener("pointerenter",this.hover);
       canvas.addEventListener("pointerleave",this.hover);
       this.motion.addEventListener("change",this.change);
       this.detach = gestures(canvas,dx => {
         this.angle -= dx*5/canvas.clientWidth;
-        this.hold = performance.now()+1800; this.paint();
+        this.since = performance.now(); this.hold = this.since+1800; this.paint();
       },null,() => false,() => { this.angle = 1.02; this.paint(); });
       this.resize = new ResizeObserver(this.change); this.resize.observe(canvas);
       this.observer = new IntersectionObserver(([e]) => {
@@ -864,6 +864,7 @@ const { Ring3D, View, Portrait } = (() => {
       this.set(options);
     }
     set(options) {
+      this.since = performance.now(); // крутится несколько секунд, потом замирает: незачем греть компьютер
       for (const k of ["gear","skin","side","angle","still"]) if (k in options) this[k] = options[k];
       if (!this.stopped && !this.observed && this.still && ringVisible(this.canvas)) portraits.add(this);
       this.change();
@@ -887,7 +888,7 @@ const { Ring3D, View, Portrait } = (() => {
         ctx.restore(); return;
       }
       const now = performance.now();
-      if ((!this.still || this.over) && !this.motion.matches && (!pace.calm || this.over)) {
+      if ((!this.still || this.over) && !this.motion.matches && (!pace.calm || this.over) && (this.over || now-this.since<9000)) {
         if (this.last && !(now<this.hold)) this.angle += Math.min(100,now-this.last)*.00038;
         this.last = now;
         let was = 0;

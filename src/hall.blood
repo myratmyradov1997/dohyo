@@ -30,14 +30,23 @@ pub struct Player {
     wrong_at: i64 = 0
 }
 
+/// Участник турнира вместе с программой: ученик может потом её поменять, а турнир идёт на той, что была.
 @derive(std.Json)
-pub struct Saved { pin: str, next_id: u64, players: Vec<Player> }
+struct Listed { id: u64, name: str, robot: str, code: str, gear: u64 }
+
+/// Всё, из чего турнир восстанавливается после перезапуска: бои повторяются один в один.
+@derive(std.Json)
+struct Plan { list: Vec<Listed> = [], group: str = "", seed: u64 = 1, shown: u64 = 0, over: bool = false }
+
+@derive(std.Json)
+pub struct Saved { pin: str, next_id: u64, players: Vec<Player>, plan: Plan = Plan {} }
 
 pub struct Hall {
     pin: str
     next_id: u64 = 1
     players: Vec<Player> = []
     cup: Cup = Cup {}
+    plan: Plan = Plan {}
     rng: std.rand.Rng
     dirty: bool = false
     /// Строки журнала попыток, ещё не записанные в файл.
@@ -79,10 +88,16 @@ pub fn Hall.restore(mut h: Hall, text: str) fails { std.json.Bad } {
     h.next_id = s.next_id
     h.players = s.players.clone()
     for i in 0..h.players.len() { h.players[i].pad() }
+    h.plan = s.plan.clone()
+    if h.plan.list.len() >= 2 {
+        // номер версии другой, чем до перезапуска: открытые страницы обновят таблицу
+        h.cup.version = 1000000 + h.plan.seed
+        h.launch()
+    }
 }
 
 pub fn Hall.save(h: Hall) -> str {
-    std.json.encode(Saved { pin: h.pin.clone(), next_id: h.next_id, players: h.players.clone() })
+    std.json.encode(Saved { pin: h.pin.clone(), next_id: h.next_id, players: h.players.clone(), plan: h.plan.clone() })
 }
 
 /// Списки успехов всегда нужной длины, даже если файл записан старой версией.
@@ -582,27 +597,52 @@ pub fn Hall.remove(mut h: Hall, id: u64) {
 pub struct CupIn { group: str = "", bots: bool = false }
 
 pub fn Hall.start_cup(mut h: Hall, q: CupIn) fails { No } {
-    let list: Vec<Entrant> = []
+    let list: Vec<Listed> = []
     for p in h.players {
         if p.sent.len() == 0 || (q.group.len() > 0 && !same(p.group, q.group)) { continue }
+        list.push(Listed { id: p.id, name: p.name.clone(), robot: p.robot.clone(), code: p.sent.clone(), gear: p.sent_gear })
+    }
+    if q.bots {
+        for n in 4..dohyo.sim.BOTS.len() {
+            let b = dohyo.sim.BOTS[n]
+            list.push(Listed { id: 100000 + n, name: "соперник из лестницы", robot: b.name.clone(), code: b.code.clone(), gear: b.gear.index() })
+        }
+    }
+    if list.len() < 2 { fail no(400, "Для турнира нужно хотя бы два робота на арене.") }
+    h.plan = Plan { list, group: q.group.clone(), seed: h.rng.below(100000) + 1 }
+    h.dirty = true
+    h.launch()
+}
+
+/// Начинает турнир по плану, новый или прерванный перезапуском.
+fn Hall.launch(mut h: Hall) {
+    let list: Vec<Entrant> = []
+    for x in h.plan.list {
         try {
-            list.push(Entrant { id: p.id, name: p.name.clone(), robot: p.robot.clone(), fighter: dohyo.sim.Fighter { prog: dohyo.py.compile(p.sent)?, gear: dohyo.sim.Gear.from_index(p.sent_gear) } })
+            list.push(Entrant { id: x.id, name: x.name.clone(), robot: x.robot.clone(), fighter: dohyo.sim.Fighter { prog: dohyo.py.compile(x.code)?, gear: dohyo.sim.Gear.from_index(x.gear) } })
         } catch {
             _ => {},
         }
     }
-    if q.bots {
-        for n in 4..dohyo.sim.BOTS.len() {
-            try { list.push(Entrant { id: 100000 + n, name: "соперник из лестницы", robot: dohyo.sim.BOTS[n].name.clone(), fighter: dohyo.sim.bot_fighter(n)? }) } catch { _ => {} }
-        }
-    }
-    if list.len() < 2 { fail no(400, "Для турнира нужно хотя бы два робота на арене.") }
-    h.cup.start(list, q.group, h.rng.below(100000) + 1)
+    h.cup.start(list, h.plan.group, h.plan.seed)
+    h.cup.resume = h.plan.shown
+    h.cup.resume_over = h.plan.over
+}
+
+/// Следующий бой плей-офф на экране.
+pub fn Hall.reveal(mut h: Hall) {
+    if !(h.cup.stage is .Playoff) { return }
+    h.cup.reveal()
+    h.plan.shown = h.cup.shown
+    h.plan.over = h.cup.stage is .Over
+    h.dirty = true
 }
 
 pub fn Hall.stop_cup(mut h: Hall) {
     let v = h.cup.version + 1
     h.cup = Cup { version: v }
+    h.plan = Plan {}
+    h.dirty = true
 }
 
 @derive(std.Json)
@@ -726,6 +766,37 @@ test "черновик сохраняется, но попыткой не счи
     h.draft("чужой", RunIn { code: "x", key: "m1" })
     assert h.players[0].slots.len() == 1 && h.players[0].slots[0].code == "forward("
     assert h.players[0].mission_tries[3] == 0 && h.players[0].missions[3] == 0 && h.journal.len() == 0
+}
+
+test "турнир переживает перезапуск сервера" {
+    let h = ready_hall()
+    for i in 0..5u64 { let _ = h.bring(ImportIn { name: "У$i", robot: "Р$i", code: dohyo.sim.BOTS[i + 2].code.clone() })? }
+    h.start_cup(CupIn {})?
+    run_circle(mut h.cup)
+    for _ in 0..3 { h.reveal() }
+    // ученик успел отправить другого робота: турнир идёт на прежнем
+    let _ = h.bring(ImportIn { name: "У1", robot: "Новый", code: "stop()\n" })?
+    let other = Hall.new(9)
+    other.restore(h.save())?
+    assert other.cup.stage is .Circle
+    other.reveal()
+    assert other.plan.shown == 3
+    run_circle(mut other.cup)
+    assert other.cup.stage is .Playoff && other.cup.shown == 3
+    assert other.cup.version != h.cup.version
+    h.cup.version = 0
+    other.cup.version = 0
+    assert other.cup_state(true) == h.cup_state(true)
+    h.reveal(); h.reveal()
+    assert h.cup.stage is .Over
+    let last = Hall.new(9)
+    last.restore(h.save())?
+    run_circle(mut last.cup)
+    assert last.cup.stage is .Over && last.cup.podium()[0] == h.cup.podium()[0]
+    h.stop_cup()
+    let clean = Hall.new(9)
+    clean.restore(h.save())?
+    assert clean.cup.stage is .Idle
 }
 
 test "внимание на доску видно всем и снимается" {

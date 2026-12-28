@@ -31,6 +31,9 @@ pub struct Cup {
     shown: u64 = 0
     seed: u64 = 1
     version: u64 = 0
+    /// После перезапуска сервера: сколько боёв плей-офф зрители уже видели и закончился ли турнир.
+    resume: u64 = 0
+    resume_over: bool = false
 }
 
 /// Расписание круга: пары идут турами, чтобы таблица заполнялась равномерно.
@@ -90,7 +93,12 @@ pub fn Cup.take(mut c: Cup, pairs: Vec<(u64, u64)>, scores: Vec<dohyo.sim.Score>
     }
     c.version += 1
     c.rank()
-    if c.done >= c.pairs.len() { c.stage = .Playoff; c.bracket() }
+    if c.done >= c.pairs.len() {
+        c.stage = .Playoff
+        c.bracket()
+        c.shown = std.num.min(c.resume, c.duels.len())
+        if c.resume_over { c.stage = .Over }
+    }
 }
 
 /// Сыгранный в круге бой двух роботов: кто был первым, кто вторым.

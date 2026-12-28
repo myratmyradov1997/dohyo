@@ -72,6 +72,12 @@ try:
         check(f"турнир доигран: {time.time() - start:.0f} с, нажатий пробела {steps}", stage == "over")
         screen.wait_for_timeout(1500); screen.screenshot(path=str(shots / "82-podium.png"))
         pupils[2].click("#tabs button:nth-child(4)"); pupils[2].wait_for_timeout(1200); pupils[2].screenshot(path=str(shots / "83-pupil-cup.png"))
+        # окно сервера закрыли сразу после финала: итоги и грамоты возвращаются сами
+        first = screen.evaluate("fetch('/api/cup').then(r => r.json()).then(c => c.podium.map(i => c.rows[i].robot).join())"); time.sleep(2.5); srv.send_signal(signal.SIGINT); srv.wait(6); srv, text = server(); again = ""
+        for _ in range(60):
+            time.sleep(.5); again = t.evaluate("fetch('/api/cup').then(r => r.json()).then(c => c.stage === 'over' ? c.podium.map(i => c.rows[i].robot).join() : '').catch(() => '')")
+            if again: break
+        check("после перезапуска те же призёры", first == again)
         a = page(); a.goto(f"{url}/awards#{pin}"); a.wait_for_timeout(700); check("три грамоты", a.locator(".sheet").count() == 3)
         r = page(); r.goto(f"{url}/report#{pin}"); r.wait_for_selector("table"); check("отчёт знает о миссиях 1–4", [int(x.locator("td").nth(2).inner_text()) for x in r.locator("section").first.locator("tbody tr").all()] == [N] * 4)
         br.close()

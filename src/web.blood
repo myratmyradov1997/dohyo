@@ -201,7 +201,7 @@ fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { doh
         R_IMPORT => json(h.bring(body<dohyo.hall.ImportIn>(req)?)?),
         R_REMOVE => { h.remove(number(req, 0)?); json("{}") },
         R_CUP_START => { h.start_cup(body<dohyo.hall.CupIn>(req)?)?; json("{}") },
-        R_CUP_NEXT => { h.cup.reveal(); json(h.cup_state(true)) },
+        R_CUP_NEXT => { h.reveal(); json(h.cup_state(true)) },
         R_CUP_STOP => { h.stop_cup(); json("{}") },
         _ => refuse(404, "Нет такой страницы."),
     }
