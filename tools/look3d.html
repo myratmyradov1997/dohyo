@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Дохё · Проверка моделей</title>
+<style>
+  body { margin:0; color:#f4f6ff; background:#131a2e; font:16px system-ui }
+  main { width:min(1200px,96vw); margin:auto }
+  section { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:12px }
+  @media(min-width:1000px) { section:first-of-type { grid-template-columns:repeat(6,1fr) } }
+  figure { margin:0; padding:10px; text-align:center; background:#1d2742; border-radius:14px }
+  canvas { display:block; width:100%; aspect-ratio:1; cursor:grab }
+  canvas:active { cursor:grabbing }
+  canvas[hidden] { display:none }
+  .stage { position:relative; margin:auto; width:min(96vw,94vh) }
+  input { max-width:90vw }
+  a { color:inherit; text-decoration:none }
+</style>
+<main></main>
+<script src="../web/core.js"></script>
+<script src="../web/ring.js"></script>
+<script src="../web/ring3d.js"></script>
+<script>
+"use strict";
+const query = new URLSearchParams(location.search), root = $("main");
+const meta = { ring:.5, white:.45, half:.075, mark:.08 };
+const bots = ["Пень","Волчок","Торопыга","Бычок","Сторож","Молния","Лис","Тяжеловес","Глазастый","Гром"];
+function stage() {
+  const c = h("canvas");
+  root.append(h("div",{ class:"stage" },c)); return c;
+}
+function gallery() {
+  const gearList = h("section"), ladder = h("section");
+  root.append(h("h2",{},"Передачи"),gearList,h("h2",{},"Лестница"),ladder);
+  function card(list,name,gear,side,skin = null) {
+    const canvas = h("canvas"), href = "?show=close&gear="+gear+"&side="+side+(skin==null ? "" : "&skin="+skin);
+    list.append(h("figure",{},canvas,h("figcaption",{},h("a",{ href },name))));
+    new Portrait(canvas,{ gear,side,skin,still:true });
+  }
+  for (const side of [0,1]) ["Гонщик","Универсал","Бульдозер"].forEach((name,i) => card(gearList,name,i,side));
+  bots.forEach((name,i) => card(ladder,name,i===5 ? 0 : i===7 ? 2 : 1,1,i));
+}
+async function replay() {
+  const ring = new View(stage(),meta,{ toggle:true }), file = query.get("file");
+  ring.rays = [true,true];
+  const paint = raw => ring.draw(new Tape(raw),Number(query.get("t")) || 0);
+  try {
+    if (file) {
+      const url = new URL(file,location.href);
+      if (url.protocol===location.protocol && url.host===location.host) {
+        paint(await (await fetch(url)).json()); return;
+      }
+    }
+  } catch {}
+  const picker = h("input",{ type:"file",accept:".json" }), status = h("span");
+  root.prepend(h("label",{},"Выбери запись боя ",picker,status));
+  picker.onchange = async () => {
+    try { paint(JSON.parse(await picker.files[0].text())); status.textContent = ""; }
+    catch { status.textContent = " Не удалось прочитать запись"; }
+  };
+}
+switch (query.get("show")) {
+  case "tape": replay(); break;
+  case "close":
+    new Portrait(stage(),{ gear:Number(query.get("gear") ?? 1),side:Number(query.get("side")),
+      skin:query.has("skin") ? Number(query.get("skin")) : null,angle:Number(query.get("angle") ?? 1.02),still:true });
+    break;
+  default: gallery();
+}
+</script>
+</html>

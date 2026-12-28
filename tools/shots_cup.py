@@ -30,7 +30,7 @@ try:
         if i != 3: call("/api/submit", {"code": code, "gear": gear, "robot": robots[i]}, X_Token=t)
     pin = re.search(r"#(\d+)", open("tmp/shots.log").read()).group(1)
     with sync_playwright() as p:
-        b = p.chromium.launch()
+        b = p.chromium.launch(args=["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist"])
         big = b.new_page(viewport={"width": 1920, "height": 1080}); desk = b.new_page(viewport={"width": 1366, "height": 768}); print_ = b.new_page(viewport={"width": 1200, "height": 900})
         for pg in (big, desk, print_):
             pg.on("pageerror", lambda e: errors.append(str(e))); pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)

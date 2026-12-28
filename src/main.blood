@@ -20,7 +20,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         missions_table() ?? ()
         return 0
     }
-    if args.len() >= 3 && (args[0] == "duel" || args[0] == "replay") {
+    if args.len() >= 3 && (args[0] == "duel" || args[0] == "replay" || args[0] == "seeds") {
         return duel(args) catch {
             dohyo.py.Oops { line, msg, .. } => { std.sys.Stdio.eprintln("строка $line: $msg"); 2 },
             _ => { std.sys.Stdio.eprintln("не получилось прочитать программы"); 2 },
@@ -105,6 +105,16 @@ fn duel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
         return 0
     }
     let count: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 10 } else { 10 }
+    if args[0] == "seeds" {
+        // кто выиграл каждый из пяти раундов серии, 0 — ничья: по этому tools/ladder.py выбирает расстановки лестницы
+        let line = ""
+        for k in 0..count {
+            for i in 0..dohyo.sim.ROUNDS { line.push("${dohyo.sim.play(a, b, k + 1, i).winner}") }
+            line.push(" ")
+        }
+        std.sys.Stdio.write_out("$line\n")?
+        return 0
+    }
     let s = dohyo.sim.Score {}
     let won: u64 = 0
     let lost: u64 = 0

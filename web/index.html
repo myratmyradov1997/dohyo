@@ -25,16 +25,18 @@
   <header class="bar">
     <a class="logo" href="/">Дохё</a>
     <nav id="tabs"></nav>
-    <button id="words-open" class="quiet">Команды</button>
+    <button id="garage-open" class="quiet">Роботы в 3D</button>
+    <button id="words-open" class="quiet" aria-controls="palette">Команды</button>
     <span id="who" class="who"></span>
   </header>
   <div class="work">
+    <aside id="palette" class="palette" aria-label="Команды робота"></aside>
     <section class="desk">
       <div id="brief" class="brief"></div>
+      <div id="gears" class="gears" role="radiogroup" aria-label="Вид робота"></div>
       <div id="code"></div>
       <div class="run">
         <button id="go" class="go">Запустить</button>
-        <div id="gears" class="gears" role="radiogroup" aria-label="Передача"></div>
         <p id="say" class="say" aria-live="polite"></p>
       </div>
     </section>
@@ -60,7 +62,9 @@
 <dialog id="secret" class="secret"></dialog>
 <script src="/core.js"></script>
 <script src="/ring.js"></script>
+<script src="/ring3d.js"></script>
 <script src="/editor.js"></script>
+<script src="/palette.js"></script>
 <script src="/cup.js"></script>
 <script src="/app.js"></script>
 </body>

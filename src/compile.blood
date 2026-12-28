@@ -95,7 +95,9 @@ fn Compiler.oops_at(c: Compiler, i: u64, msg: str) -> Oops {
 }
 
 fn Compiler.emit(mut c: Compiler, op: Op, a: i32, b: i32) {
-    let at = if c.at > 0 && c.toks[c.at].kind is .Newline | .Eof | .Dedent { c.at - 1 } else { c.at }
+    // конец блока стоит на следующей строке, а команда относится к последней написанной
+    let at = c.at
+    while at > 0 && c.toks[at].kind is .Newline | .Eof | .Dedent { at -= 1 }
     let line = c.toks[at].line
     c.prog.code.push(Ins { op, a, b, line })
 }

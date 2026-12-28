@@ -26,7 +26,7 @@ try:
             with pg.expect_download() as d: pg.click("#secret .go")
             robot = out / d.value.suggested_filename; d.value.save_as(robot); print("  файл:", robot.name, "|", robot.read_text("utf-8").split("\n")[0]); br.close()
         (out / "Петя.py").write_text("forward(100)\n", "utf-8"); (out / "Плохой.py").write_text("while True\n  x\n", "utf-8")
-        br = p.chromium.launch(); pg = br.new_page(viewport={"width": 1366, "height": 768}); watch(pg); pg.goto(f"{base}/teacher#{pin}"); pg.wait_for_timeout(900)
+        br = p.chromium.launch(args=["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist"]); pg = br.new_page(viewport={"width": 1366, "height": 768}); watch(pg); pg.goto(f"{base}/teacher#{pin}"); pg.wait_for_timeout(900)
         pg.set_input_files(".file input", [str(robot), str(out / "Петя.py"), str(out / "Плохой.py")]); pg.wait_for_timeout(900); print(pg.inner_text("#card")); pg.screenshot(path=str(out / "42-import.png")); br.close()
 finally: srv.send_signal(signal.SIGINT); srv.wait(6)
 print("ошибки:", err or "нет")

@@ -6,7 +6,7 @@ const box = {}, store = { get: (k, d) => box[k] ?? d, set: (k, v) => { box[k] = 
 const home = new Home(await WebAssembly.compile(fs.readFileSync("build/dohyo.wasm")), store);
 const ask = async (p, b, t) => { const r = await home.ask(p, b, t); if (r.status !== 200) throw new Error(p + ": " + r.text); return JSON.parse(r.text); };
 const meta = await ask("/api/meta"), me = await ask("/api/join", { name: "Аня", group: "7А" }), T = me.token;
-const src = fs.readFileSync("src/bots.blood", "utf8"), codes = [...src.matchAll(/code: r#"([^]*?)"#/g)].map(m => m[1]);
+const src = fs.readFileSync("src/bots.blood", "utf8"), codes = [...src.matchAll(/code: r#"([^]*?)"#/g)].map(m => m[1]), seeds = src.match(/LADDER_SEEDS: \[u64; 10\] = \[(.*?)\]/)[1].split(",").map(Number);
 const sol = [...fs.readFileSync("src/missions.blood", "utf8").matchAll(/solution: "(.*?)" \}/g)].map(m => JSON.parse('"' + m[1] + '"'));
 let time = 0, worst = 0, ok = 0, same = 0, all = 0;
 const timed = async f => { const t = performance.now(), r = await f(); const d = performance.now() - t; time += d; worst = Math.max(worst, d); return r; };
@@ -20,7 +20,7 @@ for (let i = 0; i < 9; i++) {
   if (r.won) won++; else break;
   for (let k = 0; k < 5; k++) {
     const tape = (await home.ask("/api/replay", { code: codes[who], gear, foe: "bot:" + i, round: k }, T)).text;
-    const native = execFileSync("build/dohyo", ["replay", "#" + (who + 1), "#" + (i + 1), String(1000 + i), String(k)], { maxBuffer: 1e8 }).toString();
+    const native = execFileSync("build/dohyo", ["replay", "#" + (who + 1), "#" + (i + 1), String(seeds[i]), String(k)], { maxBuffer: 1e8 }).toString();
     all++; if (tape === native) same++;
   }
 }

@@ -29,21 +29,33 @@ class Tape {
   }
 }
 
+function ringVisible(c) {
+  const r = c.getBoundingClientRect();
+  return r.width && r.height && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight &&
+    (c.checkVisibility ? c.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : getComputedStyle(c).visibility !== "hidden");
+}
+
 class Ring {
   constructor(canvas, meta) {
     this.canvas = canvas;
     this.meta = meta;
+    this.gears = [1, 1];
+    this.skins = [null, null];
     this.marks = [];
     this.names = ["", ""];
     this.rays = [true, false];
     this.redraw = () => {};
     new ResizeObserver(() => this.redraw()).observe(canvas);
+    new IntersectionObserver(([e]) => {
+      this.off = !e.isIntersecting;
+      if (!this.off) this.redraw();
+    }).observe(canvas);
   }
 
   draw(tape, t) {
-    const c = this.canvas, dpr = window.devicePixelRatio || 1;
+    const c = this.canvas, dpr = Math.min(2, window.devicePixelRatio || 1);
     const size = Math.round(c.clientWidth * dpr);
-    if (!size) return;
+    if (!size || this.off || document.hidden || !ringVisible(c)) return;
     if (c.width !== size) { c.width = size; c.height = size; }
     const g = c.getContext("2d"), m = this.meta;
     const k = size / 1.17;
@@ -59,8 +71,8 @@ class Ring {
     const a = tape.between("a", t), b = tape.between("b", t);
     if (a && this.rays[0]) this.beams(g, a, EAST);
     if (b && tape.foe === "robot" && this.rays[1]) this.beams(g, b, WEST);
-    if (b) tape.foe === "cube" ? this.cube(g, b) : this.robot(g, b, WEST, this.names[1]);
-    if (a) this.robot(g, a, EAST, this.names[0]);
+    if (b) tape.foe === "cube" ? this.cube(g, b) : this.robot(g, b, WEST, this.names[1], tape.gears);
+    if (a) this.robot(g, a, EAST, this.names[0], tape.gears);
     if (a && b) this.clash(g, tape, f, a, b);
   }
 
@@ -127,21 +139,125 @@ class Ring {
   // Робот за краем ринга проваливается: становится меньше и темнее.
   sink(b) { return Math.max(0.55, 1 - Math.max(0, Math.hypot(b.x, b.y) - this.meta.ring) * 3); }
 
-  robot(g, b, color, name) {
-    const h = this.meta.half, s = this.sink(b);
-    g.save(); g.translate(b.x, b.y); g.scale(s, s); g.rotate(b.a); g.globalAlpha = s < 1 ? 0.35 + s * 0.6 : 1;
-    g.fillStyle = "rgba(0,0,0,.4)"; g.beginPath(); g.roundRect(-h + 0.004, -h - 0.006, 2 * h, 2 * h, 0.014); g.fill();
-    g.fillStyle = "#0c0d10";
-    g.fillRect(-0.04, h - 0.012, 0.062, 0.02); g.fillRect(-0.04, -h - 0.008, 0.062, 0.02);
-    g.fillStyle = color; g.beginPath(); g.roundRect(-h, -h + 0.006, 2 * h - 0.014, 2 * h - 0.012, 0.013); g.fill();
-    g.fillStyle = "#d9dde4"; g.beginPath(); g.moveTo(h - 0.02, h - 0.004); g.lineTo(h, h - 0.012); g.lineTo(h, -h + 0.012); g.lineTo(h - 0.02, -h + 0.004); g.fill();
-    // мощность моторов: полоска у каждого колеса, вперёд или назад
-    const power = (y, v) => { g.fillStyle = v >= 0 ? "#8df0a8" : "#ffb35c"; g.fillRect(-0.01, y - 0.004, 0.055 * v / 100, 0.008); };
-    power(h - 0.004, b.l); power(-h + 0.004, b.r);
-    const eye = (x, y, on) => { g.beginPath(); g.arc(x, y, 0.008, 0, 7); g.fillStyle = on ? "#fff" : "#20242e"; g.fill(); };
-    eye(0.05, 0.05, b.bits & 1); eye(0.05, -0.05, b.bits & 2); eye(-0.06, 0, b.bits & 4);
+  robot(g, b, color, name, gears) {
+    const side = color === EAST ? 0 : 1, gear = gears?.[side] ?? this.gears[side], skin = this.skins[side];
+    const s = this.sink(b), k = this.meta.half * s / 75, w = [15, 23, 33][gear], r = [40, 32, 36][gear];
+    g.save(); g.translate(b.x, b.y); g.rotate(b.a); g.scale(k, k);
+    g.globalAlpha = s < 1 ? 0.35 + s * 0.6 : 1;
+    const dark = "#101724", steel = "#c7d4e5";
+    const box = (c, x, y, a, d, rad = 0) => {
+      g.fillStyle = c; g.beginPath(); g.roundRect(x, y, a, d, rad); g.fill();
+    };
+    const dot = (c, x, y, a) => {
+      g.fillStyle = c; g.beginPath(); g.arc(x, y, a, 0, 7); g.fill();
+    };
+    const fill = (c,...path) => {
+      g.beginPath(); g.moveTo(...path[0]);
+      for (const p of path.slice(1)) g.lineTo(...p);
+      g.fillStyle = c; g.fill();
+    };
+    box("#0008", -71, -70, 145, 137, 13);
+    box(dark, -75, -55, 134, 110, 10);
+    box(color, -74, -53, 134, 106, gear === 0 ? 20 : 8);
+    box("#ffffff40", -64, 42, 110, 5, 2);
+    const blade = gear === 2 ? 35 : 22;
+    box("#7e90aa", 75 - blade, -74, blade, 148, 4);
+    box(steel, 80 - blade, -71, blade - 5, 142, 3);
+    box("#fff", 70, -71, 5, 142);
+    for (const j of [-1, 1]) {
+      const y = j * (75 - w / 2), v = j > 0 ? b.l : b.r;
+      const start = gear===2 ? -75 : -18-r, end = gear===2 ? 47 : r-18;
+      box(dark,start,y-w/2,end-start,w,5);
+      for (let x=start+4;x<end-4;x+=10) box("#414b5a",x,y-w/2,5,w,1);
+      if (gear === 2) {
+        dot(steel,-59,j*31,10); dot(dark,-59,j*31,7);
+        box(dark,54,-74,15,148);
+        for (let i=-3;i<=3;i++) {
+          const t = i*20;
+          fill("#ffcc19",[54,t-9],[69,t],[69,t+10],[54,t+1]);
+        }
+      }
+      if (v) box(v > 0 ? "#8df0a8" : "#ffb35c", -9, y - 5, v * .55, 10, 3);
+      if (gear!==2) dot(steel, -64, j * 35, 4);
+    }
+    if (gear === 0) {
+      box(dark, -75, -66, 19, 132, 4);
+      box(color, -73, -64, 12, 128, 3);
+      box("#fff", -73, -9, 12, 18);
+    }
+    box("#105446", -39, -19, 46, 38, 4);
+    box(dark, -29, -12, 23, 24, 2);
+    for (let x = -33; x < 5; x += 7) for (const j of [-16, 16]) box("#ffce69", x, j - 2, 4, 4);
+    for (const j of [-1, 0, 1]) {
+      g.save(); g.translate(48, 56 * j); g.rotate(.8 * j);
+      box(dark, -10, -14, 20, 28, 4); box("#89ecff", 4, -10, 6, 20, 2);
+      g.restore();
+      const on = b.bits & (j === 0 ? 4 : j > 0 ? 1 : 2), x = j ? 28 : -52;
+      dot(dark, x, j * 36, 10); dot(on ? "#fff" : "#556177", x, j * 36, on ? 8 : 5);
+    }
+    if (skin != null) {
+      g.translate(-13, 0);
+      const gold = "#ffc338", white = "#fff9eb", orange = "#ff872c";
+      const line = (c, w, ...path) => {
+        g.strokeStyle = c; g.lineWidth = w; g.lineJoin = "round"; g.lineCap = "round";
+        g.beginPath(); g.moveTo(...path[0]);
+        for (const p of path.slice(1)) g.lineTo(...p);
+        g.stroke();
+      };
+      if ([0,1,7].includes(skin)) g.scale(1.3,1.3);
+      switch (skin) {
+        case 0:
+          for (let i = 0; i < 6; i++) dot(i % 2 ? "#ffc477" : "#834323", 0, 0, 24 - i * 4);
+          break;
+        case 1:
+          dot(gold, 0, 0, 24); dot("#e44767", 0, 0, 19); dot(white, 0, 0, 14);
+          dot("#19bcae", 0, 0, 10); dot(gold, 0, 0, 5);
+          break;
+        case 2:
+          box("#ff2439",5,-51,22,102,4);
+          for (const j of [-1,1]) line("#ff2439",16,[12,j*24],[-15,j*18],[-34,j*36],[-54,j*44]);
+          break;
+        case 3:
+          for (const j of [-1,1]) fill(white,[22,j*24],[30,j*50],[43,j*71],[45,j*29]);
+          dot(gold,65,0,17); dot(dark,65,0,9);
+          break;
+        case 4:
+          box(dark,8,-14,41,52,10); dot(gold,0,13,34); dot("#344364",0,13,29);
+          dot(gold,25,13,9); dot(dark,30,-32,17); dot("#fffb56",30,-32,13);
+          break;
+        case 5:
+          fill("#ffe121",[-39,19],[15,-14],[12,0],[56,-19],[-2,17],[2,2]);
+          break;
+        case 6:
+          for (const j of [-1,1]) {
+            fill(orange,[23,j*10],[42,j*31],[18,j*56]);
+            fill(white,[26,j*20],[36,j*31],[22,j*46]);
+          }
+          line(orange,25,[-41,0],[-46,24],[-33,45]);
+          fill(white,[-46,45],[-19,38],[-25,67]);
+          break;
+        case 7:
+          for (const j of [-1, 1]) {
+            dot(steel, -12, j * 16, 11); dot(dark, -12, j * 16, 6);
+            dot(dark, 5, j * 16, 16); dot(gold, 6, j * 16, 6);
+          }
+          break;
+        case 8:
+          for (const j of [-1,0,1]) {
+            dot(white,34,j*35,18); dot(dark,41,j*35,11); dot(white,45,j*35+4,3);
+          }
+          break;
+        case 9:
+          for (let i=0;i<36;i++) {
+            const a = i*Math.PI/18;
+            dot(i%2 ? white : "#ded3bb",56*Math.cos(a),47*Math.sin(a),10);
+          }
+          dot(white,60,0,14);
+          for (const j of [-1,1]) line(white,8,[60,j*16],[69,j*28],[74,j*17],[82,j*33]);
+      }
+    }
     g.restore();
-    if (name) { g.globalAlpha = s < 1 ? s : 1; this.label(g, [...name][0].toUpperCase(), b.x, b.y, 0.07 * s, "#fff"); g.globalAlpha = 1; }
+    if (name && skin == null) this.label(g, [...name][0].toUpperCase(), b.x - .01 * Math.cos(b.a), b.y - .01 * Math.sin(b.a), .058 * s, "#fff");
     if (b.bits & 16) this.label(g, "!", b.x, b.y + 0.12, 0.09, "#ffd84d");
   }
 

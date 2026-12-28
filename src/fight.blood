@@ -86,7 +86,7 @@ fn placing(index: u64, mut rng: std.rand.Rng) -> (Body, Body) {
 fn motors_differ(mut b: Body, mut rng: std.rand.Rng) {
     b.gain_l = 1.0 + (rng.unit() - 0.5) * 0.05
     b.gain_r = 1.0 + (rng.unit() - 0.5) * 0.05
-    b.grip = 1.0 + (rng.unit() - 0.5) * 0.12
+    b.grip = 1.0 + (rng.unit() - 0.5) * 0.06
 }
 
 pub fn Round.new(first: Fighter, second: Fighter, seed: u64, index: u64) -> Round {

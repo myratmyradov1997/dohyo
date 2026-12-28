@@ -12,11 +12,11 @@ if wasm.exists():
     page = page.replace('href="/icon.svg"', f'href="data:image/svg+xml;base64,{icon}"')
     page = page.replace('<link rel="stylesheet" href="/style.css">', "<style>\n" + (web / "style.css").read_text("utf-8") + "</style>")
     page = page.replace("<title>Дохё</title>", "<title>Дохё дома</title>").replace('<a class="logo" href="/">', '<a class="logo">')
-    scripts = {n: (web / f"{n}.js").read_text("utf-8") for n in ("core", "home", "ring", "editor", "cup", "app")}
+    scripts = {n: (web / f"{n}.js").read_text("utf-8") for n in ("core", "home", "ring", "ring3d", "editor", "palette", "cup", "app")}
     code = base64.b64encode(wasm.read_bytes()).decode()
     start = f'''const WASM = "{code}";
 window.HOME = {{ ask: async (...a) => (window.HOME = new Home(await WebAssembly.compile(Uint8Array.from(atob(WASM), c => c.charCodeAt(0))), store)).ask(...a) }};'''
-    body = "\n".join(f"<script>\n{t}\n</script>" for t in (scripts["core"], scripts["home"], start, scripts["ring"], scripts["editor"], scripts["cup"], scripts["app"]))
+    body = "\n".join(f"<script>\n{t}\n</script>" for t in (scripts["core"], scripts["home"], start, scripts["ring"], scripts["ring3d"], scripts["editor"], scripts["palette"], scripts["cup"], scripts["app"]))
     page = re.sub(r'(<script src="/\w+\.js"></script>\s*)+', lambda _: body + "\n", page)
     assert 'src="/' not in page and 'href="/icon' not in page
     home.write_text(page, "utf-8")

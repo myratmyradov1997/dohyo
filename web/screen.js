@@ -53,8 +53,8 @@ async function lobby() {
     wall.replaceChildren(h("div", { class: "lobby" },
       h("div", {}, h("h1", {}, "Дохё"), h("p", {}, "Открой в браузере"), h("p", { class: "url" }, url.replace("http://", "")), qrCanvas(url), h("ul", { id: "ready" })),
       canvas));
-    const ring = new Ring(canvas, meta), show = new Show(ring);
-    ring.rays = [true, true];
+    const ring = new View(canvas, meta), show = new Show(ring);
+    ring.rays = [true, true]; ring.skins = [7, 9]; ring.names = [7, 9].map(i => meta.bots[i].name);
     const tape = await api("/api/demo");
     show.onend = () => setTimeout(() => canvas.isConnected && show.load(tape), 1500);
     show.load(tape);
@@ -76,11 +76,11 @@ async function next() {
 async function present(i) {
   busy = true; advance = null;
   const d = cup.duels[i], A = cup.rows[d.a], B = cup.rows[d.b];
-  const corner = (r, side) => h("div", { class: "corner " + side }, h("b", {}, r.robot), h("span", {}, r.name), h("small", {}, `${GEARS[r.gear].toLowerCase()} передача, ${cup.order.indexOf(side === "east" ? d.a : d.b) + 1}-е место в круге`), h("div", { class: "stars" }));
-  const canvas = h("canvas"), call = h("div", { class: "call" }), foot = h("div", { class: "foot" });
-  wall.replaceChildren(h("div", { class: "bout" }, h("h1", {}, d.title), corner(A, "east"), h("div", { class: "pit" }, canvas, call), corner(B, "west"), foot));
-  const ring = new Ring(canvas, meta), show = new Show(ring);
-  ring.names = [A.robot, B.robot]; ring.scene = [-0.24, 0, 0, 0.24, 0, Math.PI]; ring.foe = "robot"; ring.rays = [true, true];
+  const corner = (r, side) => h("div", { class: "corner " + side }, h("b", {}, r.robot), h("span", {}, r.name), h("small", {}, `${KINDS[r.gear].name.toLowerCase()}, ${cup.order.indexOf(side === "east" ? d.a : d.b) + 1}-е место в круге`), h("strong", {}, "0"));
+  const canvas = h("canvas"), call = h("div", { class: "call" }), foot = h("div", { class: "foot" }), rounds = h("div", { class: "rounds" }, d.rounds.map((_, k) => dot(null, k)));
+  wall.replaceChildren(h("div", { class: "bout" }, h("div", { class: "head" }, h("h1", {}, d.title), rounds), corner(A, "east"), h("div", { class: "pit" }, canvas, call), corner(B, "west"), foot));
+  const ring = new View(canvas, meta), show = new Show(ring), bot = r => r.id >= 100000 ? r.id - 100000 : null;
+  ring.names = [A.robot, B.robot]; ring.gears = [A.gear, B.gear]; ring.skins = [bot(A), bot(B)]; ring.scene = [-0.24, 0, 0, 0.24, 0, Math.PI]; ring.foe = "robot"; ring.rays = [true, true];
   show.load(null);
   let skip = false;
   foot.replaceChildren(h("button", { class: "quiet", onclick: () => { skip = true; show.playing ? show.seek(1e9) : 0; } }, "Сразу к результату"));
@@ -95,8 +95,10 @@ async function present(i) {
       await new Promise(done => { show.onend = done; show.load(tape); });
     }
     const w = d.rounds[k].winner;
-    $(".east .stars", wall)?.append(star(w)); $(".west .stars", wall)?.append(star(w, 2));
-    if (!skip) { call.replaceChildren(h("b", {}, w ? (w === 1 ? A : B).robot : "Ничья"), ...(d.rounds[k].reason === "points" ? [h("i", {}, "решение судьи")] : [])); await sleep(1300); }
+    rounds.children[k].replaceWith(dot(w, k));
+    const score = w && $(w === 1 ? ".corner.east strong" : ".corner.west strong", wall);
+    if (score) score.textContent = String(+score.textContent + 1);
+    if (!skip) { call.replaceChildren(h("b", { class: SIDES[w] }, w ? `Раунд за роботом «${(w === 1 ? A : B).robot}»` : "Ничья"), ...(d.rounds[k].reason === "points" ? [h("i", {}, "решение судьи")] : [])); await sleep(1300); }
   }
   const W = cup.rows[d.winner];
   call.replaceChildren(h("b", { class: "champion" }, `${W.robot} побеждает ${Math.max(d.won_a, d.won_b)}:${Math.min(d.won_a, d.won_b)}`), ...(d.by_place ? [h("i", {}, "Поровну: проходит тот, кто выше в таблице")] : []));

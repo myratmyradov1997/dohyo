@@ -30,7 +30,7 @@ def run(pg, code):
     pg.wait_for_timeout(120)
 try:
     with sync_playwright() as p:
-        br = p.chromium.launch(); pupils = []
+        br = p.chromium.launch(args=["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist"]); pupils = []
         def page(w=1366, h=768):
             pg = br.new_context(viewport={"width": w, "height": h}).new_page(); pg.on("pageerror", lambda e: err.append(str(e))); return pg
         start = time.time()

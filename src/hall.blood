@@ -219,7 +219,7 @@ pub fn check(q: RunIn) -> str {
     }
 }
 
-fn gear_name(g: u64) -> str { match g { 0 => "быстрая", 2 => "силовая", _ => "обычная" } }
+fn gear_name(g: u64) -> str { match g { 0 => "гонщик", 2 => "бульдозер", _ => "универсал" } }
 
 /// Текст, который не сломает таблицу: без разделителей, кавычек и переводов строки.
 fn one_cell(s: str) -> str { s.replace(";", ",").replace("\"", "'").replace("\r", " ").replace("\n", " ") }
@@ -301,7 +301,7 @@ fn Hall.rival(h: Hall, i: u64, foe: str) -> Rival fails { No, dohyo.py.Oops } {
         let n = std.num.parse_u64(foe[4..]) ?? fail no(404, "Нет такого соперника.")
         if n >= dohyo.sim.BOTS.len() { fail no(404, "Нет такого соперника.") }
         if n > h.players[i].rank() { fail no(403, "Сначала победи предыдущего соперника.") }
-        return Rival { name: dohyo.sim.BOTS[n].name.clone(), fighter: dohyo.sim.bot_fighter(n)?, seed: 1000 + n, bot: .Some(n) }
+        return Rival { name: dohyo.sim.BOTS[n].name.clone(), fighter: dohyo.sim.bot_fighter(n)?, seed: dohyo.sim.LADDER_SEEDS[n], bot: .Some(n) }
     }
     if foe.starts_with("player:") {
         let id = std.num.parse_u64(foe[7..]) ?? fail no(404, "Нет такого робота.")
@@ -331,7 +331,8 @@ pub fn Hall.fight(mut h: Hall, token: str, q: RunIn) -> std.bytes.Bytes fails { 
             secs += o.time
             rounds.push(RoundOut { winner: o.winner, reason: o.reason.code(), time: (o.time * 100.0).round() / 100.0 })
         }
-        let won = score.winner() == 1
+        // лестница пускает дальше за три раунда из пяти: случайно так не выиграешь
+        let won = if r.bot is .Some(_) { score.a >= 3 } else { score.winner() == 1 }
         if r.bot is .Some(n) {
             h.players[i].ladder_tries[n] += 1
             if won { h.players[i].ladder[n] = 2 } else if h.players[i].ladder[n] == 0 { h.players[i].ladder[n] = 1 }

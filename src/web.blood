@@ -175,7 +175,7 @@ fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { doh
 
 pub struct Options { port: u16 = 8080, dir: str = "dohyo-data", quiet: bool = false }
 
-const CSV_HEAD: str = "\u{feff}время;класс;имя;вид;задание;результат;счёт;секунд боя;передача;строк кода;что не так\n"
+const CSV_HEAD: str = "\u{feff}время;класс;имя;вид;задание;результат;счёт;секунд боя;робот;строк кода;что не так\n"
 
 fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Append)?

@@ -3,7 +3,7 @@
 
 const TABS = [["missions", "Миссии"], ["ladder", "Лестница"], ...(window.HOME ? [] : [["friends", "Арена"], ["cup", "Турнир"]])];
 const state = { meta: null, me: null, tab: "missions", task: 0, foe: 0, friend: 0, gear: 1, slots: {}, run: null, busy: false };
-let ring, show, editor, cupTimer;
+let ring, show, editor, palette, foePortrait, cupTimer;
 
 const headers = () => ({ "X-Token": state.me?.token || "" });
 const slot = () => state.tab === "missions" ? "m" + state.task : "robot";
@@ -32,8 +32,8 @@ function gate() {
 
 // На входе крутится настоящий бой двух соперников из лестницы.
 async function demo() {
-  const canvas = $("#demo"), r = new Ring(canvas, state.meta), s = new Show(r);
-  r.rays = [true, true];
+  const canvas = $("#demo"), r = new View(canvas, state.meta, { toggle: false }), s = new Show(r);
+  r.rays = [true, true]; r.skins = [7, 9]; r.names = [7, 9].map(i => state.meta.bots[i].name);
   try { s.load(await api("/api/demo")); s.onend = () => setTimeout(() => $("#gate").hidden || s.load(s.tape), 1500); } catch {}
 }
 
@@ -58,7 +58,8 @@ function enter(me) {
 
 function build() {
   editor = new Editor($("#code"), state.meta.words);
-  ring = new Ring($("#ring"), state.meta);
+  palette = new Palette($("#palette"), state.meta.words, editor);
+  ring = new View($("#ring"), state.meta);
   show = new Show(ring);
   let timer;
   editor.onchange = code => {
@@ -72,14 +73,20 @@ function build() {
   $("#speed").onclick = e => { show.speed = { 1: 0.25, 0.25: 0.5, 0.5: 2, 2: 1 }[show.speed]; e.target.textContent = String(show.speed).replace(".", ",") + "×"; };
   show.onframe = facts; show.onend = verdict;
   show.onstate = () => { $("#play").classList.toggle("on", show.playing); $("#play").setAttribute("aria-label", show.playing ? "Пауза" : "Играть"); };
-  $("#words-open").onclick = () => $("#words").showModal();
+  const side = on => { document.body.classList.toggle("no-palette", !on); $("#words-open").setAttribute("aria-expanded", String(on)); };
+  side(store.get("palette", true));
+  // на узком экране панель не помещается: там команды открываются окном
+  $("#words-open").onclick = () => {
+    if (innerWidth <= 1100) return $("#words").showModal();
+    const on = document.body.classList.contains("no-palette"); store.set("palette", on); side(on);
+  };
+  $("#garage-open").onclick = () => garage(state.tab === "ladder" ? 3 + state.foe : state.gear);
   document.addEventListener("keydown", e => {
     if (e.target.closest("textarea, input:not([type=range]), dialog, button") || !show.tape) return;
     if (e.key === " ") { e.preventDefault(); show.toggle(); }
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); show.pause(); show.seek(show.t + (e.key === "ArrowLeft" ? -1 : 1) * show.tape.dt); }
   });
   words();
-  gears();
 }
 
 // ---- вкладки и задание ----
@@ -96,17 +103,28 @@ function open(tab, n) {
   $(".desk").hidden = cup; $(".arena").hidden = cup; $("#cup").hidden = !cup;
   clearInterval(cupTimer);
   if (cup) { show.pause(); watchCup(); return; }
-  $("#gears").hidden = tab === "missions" && state.task < 8;
+  $("#gears").hidden = tab === "missions";
+  if (tab !== "missions") gears();
   editor.value = state.slots[slot()] ?? starter();
   say("");
   brief();
   blank();
 }
 
+const LADDER_START = `# Робот ищет соперника, но толкает слабо
+# и не видит белую линию. Улучши его!
+while True:
+    if distance() < 80:
+        forward(60)
+    else:
+        right(30)
+`;
+
 function starter() {
   if (state.tab === "missions") return state.meta.missions[state.task].starter;
-  // первая программа для лестницы — своя же из последней миссии, если она есть
-  return state.slots.m9 ?? state.slots.m8 ?? state.meta.missions[9].starter;
+  // в лестницу ученик приходит со своей программой, если уже сдал экзамен или бой с Торопыгой
+  for (const i of [9, 8]) if (state.me.missions[i] === 2 && state.slots["m" + i]) return state.slots["m" + i];
+  return LADDER_START;
 }
 
 function blank() {
@@ -115,17 +133,28 @@ function blank() {
   const m = state.meta.missions[state.task], fight = state.tab !== "missions";
   ring.scene = fight ? [-0.24, 0, 0, 0.24, 0, Math.PI] : m.scene;
   ring.foe = fight ? "robot" : m.foe;
-  ring.names = [state.me.name, state.tab === "ladder" ? state.meta.bots[state.foe].name : fight ? "?" : state.meta.bots[state.task === 8 ? 2 : 4].name];
+  dress();
+  ring.names = [state.me.name, state.tab === "friends" ? "" : state.meta.bots[ring.skins[1] ?? 0].name];
   show.load(null);
   $("#shout").replaceChildren();
-  $("#score").replaceChildren(h("p", { class: "idle" }, state.tab === "missions" ? state.meta.missions[state.task].topic : "Пять раундов, стартовые позиции каждый раз разные"));
+  $("#score").replaceChildren(h("p", { class: "idle" }, state.tab === "missions" ? state.meta.missions[state.task].topic : "Пять раундов с разных стартовых позиций"));
   facts(0);
+}
+
+// Как выглядят роботы на ринге: вид своего и облик соперника из лестницы.
+function dress(foeGear) {
+  const bot = state.tab === "ladder" ? state.foe : state.tab === "missions" && state.task >= 8 ? (state.task === 8 ? 2 : 4) : null;
+  ring.skins = [null, bot];
+  ring.gears = [state.tab === "missions" ? 1 : state.gear, foeGear ?? (bot == null ? 1 : state.meta.bots[bot].gear)];
 }
 
 function brief() {
   const box = $("#brief");
+  foePortrait?.stop(); foePortrait = null;
   if (state.tab === "missions") box.replaceChildren(...missionBrief());
   if (state.tab === "ladder") box.replaceChildren(...ladderBrief());
+  const m = state.meta.missions[state.task];
+  palette.mark(state.tab === "missions" ? m.text + m.hint : "");
   if (state.tab === "friends") friendsBrief(box);
 }
 
@@ -146,23 +175,43 @@ function missionBrief() {
 
 // Лестница набрана как бандзукэ — афиша турнира сумо: чем выше разряд, тем крупнее имя.
 function ladderBrief() {
-  const { bots } = state.meta, me = state.me, b = bots[state.foe];
+  const { bots } = state.meta, me = state.me, b = bots[state.foe], face = h("canvas", { title: "Покрути робота", "aria-hidden": "true" });
+  foePortrait = new Portrait(face, { gear: b.gear, skin: state.foe, side: 1 });
   return [
     h("div", { class: "banzuke" }, bots.map((x, i) => h("button", {
       class: `r${i}` + (i === state.foe ? " on" : "") + (me.ladder[i] === 2 ? " beaten" : ""), disabled: i > me.rank, onclick: () => open("ladder", i + 1), title: i > me.rank ? "Сначала победи предыдущего" : x.rank,
     }, h("small", {}, x.rank), h("b", {}, x.name))).reverse()),
-    h("h2", {}, b.name, h("small", {}, b.rank)),
-    h("div", { class: "text" }, h("p", {}, b.about), h("p", {}, `Передача: ${GEARS[b.gear].toLowerCase()}. Чтобы пройти дальше, выиграй серию из пяти раундов.`)),
-    h("div", { class: "links" },
-      me.ladder[state.foe] === 2 && h("button", { class: "link", onclick: readBot }, "Посмотреть его программу"),
-      window.HOME && h("button", { class: "link", onclick: takeAway }, "Сохранить робота для турнира")),
-  ].filter(Boolean);
+    h("div", { class: "rival" }, face,
+      h("div", {},
+        h("h2", {}, b.name, h("small", {}, `${b.rank}, ${KINDS[b.gear].name.toLowerCase()}`)),
+        h("div", { class: "text" }, rich(b.about), h("p", {}, "Чтобы пройти дальше, выиграй 3 раунда из 5.")),
+        h("div", { class: "links" },
+          me.ladder[state.foe] === 2 && h("button", { class: "link", onclick: readBot }, "Посмотреть его программу"),
+          window.HOME && h("button", { class: "link", onclick: takeAway }, "Сохранить робота для турнира")))),
+  ];
+}
+
+// Гараж: любого робота можно покрутить крупно.
+function garage(at) {
+  const d = $("#secret"), canvas = h("canvas", { "aria-label": "Робот в 3D, его можно вращать" }), about = h("div", { class: "text" });
+  const all = [...KINDS.map((k, i) => ({ name: k.name, says: k.says, gear: i, skin: null, side: 0 })), ...state.meta.bots.map((b, i) => ({ name: b.name, says: `${b.rank}, ${KINDS[b.gear].name.toLowerCase()}. ${b.about}`, gear: b.gear, skin: i, side: 1 }))];
+  let big;
+  const pick = i => {
+    list.querySelectorAll("button").forEach((b, k) => b.classList.toggle("on", k === i));
+    about.replaceChildren(h("h2", {}, all[i].name), ...rich(all[i].says)); big?.set(all[i]);
+  };
+  const button = (x, i) => h("button", { type: "button", onclick: () => pick(i) }, x.name);
+  const list = h("div", { class: "names" }, h("h3", {}, "Твой робот"), all.slice(0, 3).map(button), h("h3", {}, "Лестница"), all.slice(3).map((x, i) => button(x, i + 3)));
+  d.replaceChildren(h("div", { class: "garage" }, list, h("div", {}, canvas, about)), h("button", { class: "go", onclick: () => d.close() }, "Закрыть"));
+  d.showModal();
+  big = new Portrait(canvas, all[at]); d.addEventListener("close", () => big.stop(), { once: true });
+  pick(at);
 }
 
 // Дома турнира нет: робота сохраняют в файл и приносят учителю.
 function takeAway() {
   const d = $("#secret"), name = h("input", { maxLength: 24, value: store.get("robot", ""), placeholder: "Имя робота", "aria-label": "Имя робота" });
-  d.replaceChildren(h("h2", {}, "Робот для турнира"), h("p", {}, "Сохрани файл и передай учителю. В нём твоя программа, имя и передача."),
+  d.replaceChildren(h("h2", {}, "Робот для турнира"), h("p", {}, "Сохрани файл и передай учителю. В нём твоя программа, имя и вид робота."),
     h("form", { class: "send", onsubmit: e => {
       e.preventDefault();
       const robot = name.value.trim() || state.me.name; store.set("robot", robot);
@@ -206,11 +255,16 @@ async function send(robot) {
   } catch (e) { say(e.message, "bad"); }
 }
 
+// Карточки «Гонщик, Универсал, Бульдозер»: портрет и две шкалы вместо слова «передача».
 function gears() {
-  $("#gears").replaceChildren(...GEARS.map((g, i) => h("button", {
-    role: "radio", "aria-checked": String(i === state.gear), title: GEAR_SAYS[i],
-    onclick: () => { state.gear = i; store.set("gear." + state.me.id, i); gears(); say(GEAR_SAYS[i]); },
-  }, g)));
+  const box = $("#gears"), scale = (title, n) => h("span", { class: "scale" }, title, h("i", { style: `--n:${n}` }));
+  if (!box.firstChild) box.append(...KINDS.map((k, i) => {
+    const canvas = h("canvas", { "aria-hidden": "true" });
+    new Portrait(canvas, { gear: i, skin: null, side: 0, still: true });
+    return h("button", { type: "button", role: "radio", title: k.says, onclick: () => { state.gear = i; store.set("gear." + state.me.id, i); gears(); if (!state.run) blank(); say(k.says); } },
+      canvas, h("span", {}, h("b", {}, k.name), scale("скорость", k.fast), scale("сила", k.strong)));
+  }));
+  [...box.children].forEach((b, i) => b.setAttribute("aria-checked", String(i === state.gear)));
 }
 
 // ---- запуск ----
@@ -237,7 +291,7 @@ async function run() {
       if (!r.ok) return complain(r.error);
       progress(r.me);
       state.run = { kind: "mission", task, ...r };
-      ring.names = [state.me.name, state.meta.bots[task === 8 ? 2 : 4].name];
+      dress();
       $("#score").replaceChildren(h("p", { class: "idle" }, state.meta.missions[task].title, r.variants > 1 ? `, расстановка ${r.variant + 1} из ${r.variants}` : ""));
       start(r.tape);
     } else {
@@ -246,7 +300,7 @@ async function run() {
       const r = await api("/api/fight", { code, gear, foe }, headers());
       if (!r.ok) return complain(r.error);
       state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
-      progress(r.me);
+      progress(r.me); dress(r.foe_gear);
       ring.names = [state.me.name, r.foe];
       scoreboard(); start(r.tape);
     }
@@ -265,12 +319,19 @@ function start(tape) {
   show.load(tape);
 }
 
+// Счёт: кружок каждого раунда закрашен цветом робота, который его выиграл.
 function scoreboard() {
   const r = state.run;
   $("#score").replaceChildren(
-    h("div", { class: "side east" }, h("b", {}, state.me.robot || state.me.name), h("span", {}, r.rounds.map(x => star(x.winner)))),
-    h("div", { class: "rounds" }, r.rounds.map((x, i) => h("button", { class: i === r.round ? "on" : "", onclick: () => watch(i), title: REASONS[x.reason] }, String(i + 1)))),
-    h("div", { class: "side west" }, h("b", {}, r.foe), h("span", {}, r.rounds.map(x => star(x.winner, 2)))));
+    h("b", { class: "side east" }, state.me.robot || state.me.name),
+    h("div", { class: "tally" }, h("strong", { class: "east" }, String(r.a)), ":", h("strong", { class: "west" }, String(r.b))),
+    h("b", { class: "side west" }, r.foe),
+    h("div", { class: "rounds" }, "Раунды", r.rounds.map((x, i) => h("button", { class: `dot ${SIDES[x.winner]}${i === r.round ? " on" : ""}`, onclick: () => watch(i), title: roundText(i), "aria-label": roundText(i) }, dotText(x.winner, i)))));
+}
+
+function roundText(i) {
+  const r = state.run, o = r.rounds[i];
+  return o.winner ? `Раунд ${i + 1}: ${o.winner === 1 ? state.me.robot || state.me.name : r.foe} ${REASONS[o.reason]}` : `Раунд ${i + 1}: ничья, ${REASONS[o.reason]}`;
 }
 
 async function watch(i) {
@@ -296,17 +357,19 @@ function verdict() {
     box.replaceChildren(h("b", {}, "Выполнено"), last ? next("К лестнице", () => open("ladder")) : next("Дальше", () => open("missions", r.task + 2)));
     return;
   }
-  const o = r.rounds[r.round], who = o.winner === 1 ? state.me.name : r.foe;
-  const text = o.winner ? `Раунд ${r.round + 1}: ${who} ${REASONS[o.reason]}` : `Раунд ${r.round + 1}: ничья, ${REASONS[o.reason]}`;
+  const o = r.rounds[r.round], text = roundText(r.round), call = t => h("b", { class: SIDES[o.winner] }, t);
   if (tape.error) complain(tape.error);
   else if (tape.done != null && o.winner !== 1) say(`Программа закончилась через ${tape.done.toFixed(1).replace(".", ",")} с, и робот остался без управления. Чтобы он действовал весь раунд, оберни команды в \`while True:\`.`, "bad");
-  if (r.round < r.rounds.length - 1) { box.replaceChildren(h("b", {}, text), next("Следующий раунд", () => watch(r.round + 1))); return; }
+  if (r.round < r.rounds.length - 1) { box.replaceChildren(call(text), next("Следующий раунд", () => watch(r.round + 1))); return; }
   const total = `${r.a}:${r.b}`;
   if (r.won && r.bot != null) {
     brief();
     const top = r.bot === state.meta.bots.length - 1;
     box.replaceChildren(h("b", {}, top ? `Ты ёкодзуна! ${total}` : `Победа ${total}. Твой разряд: ${state.meta.bots[r.bot].rank}`), top ? next(window.HOME ? "Сохранить робота" : "На арену", () => window.HOME ? takeAway() : open("friends")) : next("Следующий соперник", () => open("ladder", r.bot + 2)));
-  } else box.replaceChildren(h("b", {}, r.won ? `Победа ${total}` : r.a === r.b ? `Ничья ${total}` : `Поражение ${total}`));
+  } else {
+    const end = r.won ? `Победа ${total}` : r.a > r.b ? `Счёт ${total}, а нужно выиграть 3 раунда` : r.a === r.b ? `Ничья ${total}` : `Поражение ${total}`;
+    box.replaceChildren(call(text), h("b", {}, end));
+  }
 }
 
 // ---- датчики, переменные и print на текущем кадре ----
