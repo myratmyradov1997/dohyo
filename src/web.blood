@@ -173,10 +173,17 @@ fn answer(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response {
     try { reply(mut h, req)? } catch { dohyo.hall.No { status, why } => refuse(status, why) }
 }
 
+/// Просмотр открыт для одного турнира, а идёт уже другой: номера роботов сменились.
+fn same_cup(h: dohyo.hall.Hall, req: http.Request) fails { dohyo.hall.No } {
+    let id = req.header("x-cup") ?? return
+    if id != "${h.cup.seed}" { fail dohyo.hall.No { status: 410, why: "Учитель начал другой турнир. Закрой окно и открой бой заново." } }
+}
+
 fn reply(mut h: dohyo.hall.Hall, req: http.Request) -> http.Response fails { dohyo.hall.No } {
     let token = req.header("x-token") ?? ""
     let teacher = h.is_teacher(req.header("x-pin") ?? "")
     if req.route_id >= R_CLASS && !teacher { fail dohyo.hall.No { status: 403, why: "Нужен код учителя." } }
+    if req.route_id == R_CUP_TAPE || (req.route_id >= R_BOUTS && req.route_id <= R_BOUT_TAPE) { same_cup(h, req)? }
     match req.route_id {
         R_JOIN => json(std.json.encode(h.join(body<dohyo.hall.JoinIn>(req)?)?)),
         R_ME => json(std.json.encode(h.me(token)?)),

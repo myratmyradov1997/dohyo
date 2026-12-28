@@ -10,9 +10,6 @@ const headers = () => ({ "X-Token": state.me?.token || "" });
 const mine = () => state.tab !== "missions" && state.me.robot || state.me.name;
 // Записи в браузере привязаны к личному ключу: номера повторяются, если учитель начал с чистой папки.
 const own = me => me.token.slice(0, 10);
-function adopt(me) {
-  for (const k of ["slots", "gear", "synced", "past"]) if (store.get(`${k}.${own(me)}`) == null && store.get(`${k}.${me.id}`) != null) store.set(`${k}.${own(me)}`, store.get(`${k}.${me.id}`));
-}
 const slot = () => state.tab === "missions" ? "m" + state.task : "robot";
 
 // ---- вход ----
@@ -37,16 +34,18 @@ function gate() {
   demo();
 }
 
+let demoView;
 // На входе крутится настоящий бой двух соперников из лестницы.
 async function demo() {
-  const canvas = $("#demo"), r = new View(canvas, state.meta, { toggle: false }), s = new Show(r);
+  demoView?.dispose();
+  const canvas = $("#demo"), r = demoView = new View(canvas, state.meta, { toggle: false }), s = new Show(r);
   r.rays = [true, true]; r.skins = [7, 9]; r.names = [7, 9].map(i => state.meta.bots[i].name);
-  try { s.load(await api("/api/demo")); s.onend = () => setTimeout(() => $("#gate").hidden || s.load(s.tape), 1500); } catch {}
+  try { const tape = await api("/api/demo"); s.onend = () => setTimeout(() => $("#gate").hidden || r.dead || s.load(tape), 1500); s.load(tape); } catch {}
 }
 
 function enter(me) {
   state.me = me; past = new Past(own(me));
-  $("#gate").hidden = true; $("#app").hidden = false;
+  $("#gate").hidden = true; $("#app").hidden = false; demoView?.dispose();
   const local = store.get("slots." + own(me), {});
   state.slots = Object.fromEntries(me.slots.map(s => [s.key, s.code]));
   // черновик из этого браузера берём, только если на сервере с тех пор ничего не поменялось:
@@ -75,10 +74,11 @@ function build() {
   palette = new Palette($("#palette"), state.meta.words, editor);
   ring = new View($("#ring"), state.meta);
   show = new Show(ring);
-  let timer;
   editor.onchange = code => {
-    state.slots[slot()] = code; store.set("slots." + own(state.me), state.slots);
-    clearTimeout(timer); timer = setTimeout(check, 600);
+    const key = slot(); state.slots[key] = code; store.set("slots." + own(state.me), state.slots);
+    // запоминаем, чья это программа: через полсекунды ученик может быть уже в другом задании
+    if (draft && draft.key !== key) flush();
+    clearTimeout(draft?.timer); draft = { key, code, gear: key === "robot" ? state.gear : 1, timer: setTimeout(flush, 600) };
   };
   editor.onrun = run;
   $("#go").onclick = run;
@@ -116,6 +116,7 @@ function put(code) { editor.value = code; editor.onchange(code); }
 // ---- вкладки и задание ----
 
 function open(tab, n) {
+  flush();
   state.tab = tab;
   if (n != null && n !== "") {
     if (tab === "missions" && state.meta.missions[+n - 1]) state.task = +n - 1;
@@ -163,8 +164,9 @@ while True:
         right(30)
 `;
 
-function starter() {
-  if (state.tab === "missions") return state.meta.missions[state.task].starter;
+function starter() { return state.tab === "missions" ? state.meta.missions[state.task].starter : firstRobot(); }
+
+function firstRobot() {
   // в лестницу ученик приходит со своей программой, если уже сдал экзамен или бой с Торопыгой
   for (const i of [9, 8]) if (state.me.missions[i] === 2 && state.slots["m" + i]) return state.slots["m" + i];
   return LADDER_START;
@@ -261,7 +263,7 @@ function takeAway() {
     h("form", { class: "send", onsubmit: e => {
       e.preventDefault();
       const robot = name.value.trim() || state.me.name; store.set("robot", robot);
-      save(`${robot}.py`, robotFile({ name: state.me.name, group: state.me.group, robot, gear: state.gear, code: state.tab === "ladder" ? editor.value : state.slots.robot || LADDER_START })); d.close();
+      save(`${robot}.py`, robotFile({ name: state.me.name, group: state.me.group, robot, gear: state.gear, code: state.tab === "ladder" ? editor.value : state.slots.robot || firstRobot() })); d.close();
     } }, name, h("button", { class: "go small" }, "Сохранить файл")));
   d.showModal();
 }
@@ -318,10 +320,10 @@ async function friendsBrief(box) {
 
 async function send(robot) {
   try {
-    const r = await api("/api/submit", { code: editor.value, gear: state.gear, robot }, headers());
+    drop(); const code = editor.value, gear = state.gear, r = await inOrder(() => api("/api/submit", { code, gear, robot }, headers()));
     if (r.ok === false) return complain(r.error);
-    kept("robot", editor.value);
-    past.keep("robot", editor.value, state.gear, "отправлен на арену", true);
+    kept("robot", code);
+    past.keep("robot", code, gear, "отправлен на арену", true);
     state.me = { ...state.me, ...r, slots: state.me.slots };
     say(`${r.robot} на арене.`, "good"); brief();
   } catch (e) { say(e.message, "bad"); }
@@ -348,10 +350,17 @@ function complain(e) { editor.setError(e.line); say(`Строка ${e.line}: ${e
 // Сервер сохранил эту программу: теперь она там такая же, как здесь.
 function kept(key, code) { state.synced[key] = code; store.set("synced." + own(state.me), state.synced); }
 
-async function check() {
-  const key = slot(), code = editor.value;
+// Запросы, которые сохраняют программу, идут строго по одному: старый черновик не обгонит новый запуск.
+let draft = null, queue = Promise.resolve();
+function inOrder(send) { const p = queue.then(send); queue = p.catch(() => {}); return p; }
+function flush() { if (!draft) return; const d = draft; draft = null; clearTimeout(d.timer); check(d); }
+function drop() { clearTimeout(draft?.timer); draft = null; } // запуск сам сохранит программу
+
+async function check({ key, code, gear }) {
+  const who = headers();
   try {
-    const r = await api("/api/check", { code, key, gear: key === "robot" ? state.gear : 1 }, headers());
+    const r = await inOrder(() => api("/api/check", { code, key, gear }, who));
+    if (who["X-Token"] !== headers()["X-Token"]) return;
     kept(key, code);
     if (key !== slot() || code !== editor.value) return; // пока шёл ответ, ученик ушёл дальше
     if (r.ok) { editor.setError(0); if ($("#say").classList.contains("bad")) say(""); } else { editor.error = r.error.line; editor.marks(); say(`Строка ${r.error.line}: ${r.error.msg}`, "bad"); }
@@ -360,16 +369,19 @@ async function check() {
 
 async function run() {
   if (state.busy) return;
-  state.busy = true; $("#go").disabled = true;
+  state.busy = true; $("#go").disabled = true; drop();
+  // ученик мог уйти, пока сервер считал: успех засчитан, но чужой бой в новом задании не показываем
+  const place = () => [state.tab, state.task, state.foe, state.friend].join(), here = place();
   const code = editor.value, gear = state.gear;
   try {
     editor.setError(0); say("");
     if (state.tab === "missions") {
-      const task = state.task, r = await api("/api/mission/" + task, { code }, headers());
+      const task = state.task, r = await inOrder(() => api("/api/mission/" + task, { code }, headers()));
       kept("m" + task, code);
-      if (!r.ok) return complain(r.error);
+      if (!r.ok) return here === place() && complain(r.error);
       past.keep("m" + task, code, 1, r.passed ? "выполнено" : "не выполнено", r.passed);
       progress(r.me);
+      if (here !== place()) return state.tab === "missions" && brief();
       state.run = { kind: "mission", task, ...r };
       dress();
       $("#score").replaceChildren(h("p", { class: "idle" }, state.meta.missions[task].title, r.variants > 1 ? `, расстановка ${r.variant + 1} из ${r.variants}` : ""));
@@ -377,10 +389,11 @@ async function run() {
     } else {
       const foe = state.tab === "ladder" ? "bot:" + state.foe : "player:" + state.friend;
       if (state.tab === "friends" && !state.friend) return say("Пока некого вызвать: на арене нет других роботов.", "bad");
-      const r = await api("/api/fight", { code, gear, foe }, headers());
+      const r = await inOrder(() => api("/api/fight", { code, gear, foe }, headers()));
       kept("robot", code);
-      if (!r.ok) return complain(r.error);
+      if (!r.ok) return here === place() && complain(r.error);
       past.keep("robot", code, gear, `${r.foe} ${r.a}:${r.b}`, r.won);
+      if (here !== place()) { progress(r.me); return state.tab === "ladder" && brief(); }
       state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
       progress(r.me); dress(r.foe_gear);
       ring.names = [mine(), r.foe];
@@ -499,12 +512,16 @@ function words() {
 
 // ---- турнир ----
 
+let cupTurn = 0;
 async function watchCup() {
-  const box = $("#cup");
-  let version = -1;
+  const box = $("#cup"), mine = ++cupTurn;
+  let version = -1, id = 0;
   const tick = async () => {
     try {
       const c = await api("/api/cup");
+      if (mine !== cupTurn || state.tab !== "cup") return;
+      if (id && c.id !== id && $("#secret .bouts")) $("#secret").close(); // начался другой турнир
+      id = c.id;
       if (c.version === version) return;
       version = c.version;
       box.replaceChildren(...(c.stage === "idle" ? [h("h2", {}, "Турнир ещё не начался"), h("p", {}, "Его запускает учитель. Чтобы участвовать, отправь робота на арену.")] : [
@@ -513,7 +530,7 @@ async function watchCup() {
     } catch (e) { box.replaceChildren(h("p", {}, e.message)); version = -1; }
   };
   await tick();
-  if (state.tab === "cup") cupTimer = setInterval(tick, 1000);
+  if (state.tab === "cup" && mine === cupTurn) cupTimer = setInterval(tick, 1000);
 }
 
 (async () => {
@@ -524,6 +541,6 @@ async function watchCup() {
       document.addEventListener("keydown", e => { if (held && e.key === "Escape") e.preventDefault(); }, true); pulse(); setInterval(pulse, 3000); }
     const token = store.get("token");
     if (!token) return gate();
-    try { const me = await api("/api/me", undefined, { "X-Token": token }); adopt(me); enter(me); } catch (e) { if (e.status === 401) gate(); else throw e; }
+    try { const me = await api("/api/me", undefined, { "X-Token": token }); enter(me); } catch (e) { if (e.status === 401) gate(); else throw e; }
   } catch (e) { document.body.replaceChildren(h("p", { class: "lost" }, e.message, " ", h("button", { onclick: () => location.reload() }, "Попробовать ещё раз"))); }
 })();

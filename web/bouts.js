@@ -2,20 +2,23 @@
 "use strict";
 
 const Bouts = {
+  of: c => path => api(path, undefined, { "X-Cup": String(c.id) }),
   // бои одного робота: слева соперники со счётом, справа ринг
   async robot(c, i) {
-    const all = (await api("/api/bouts/" + i)).sort((x, y) => c.order.indexOf(x.foe) - c.order.indexOf(y.foe));
+    const ask = Bouts.of(c);
+    const all = (await ask("/api/bouts/" + i)).sort((x, y) => c.order.indexOf(x.foe) - c.order.indexOf(y.foe));
     const list = all.map(b => ({
       name: c.rows[b.foe].robot, score: `${b.taken}:${b.given}`, side: b.taken > b.given ? "good" : b.taken < b.given ? "bad" : "",
-      load: async () => { const s = await api(`/api/bouts/${i}/${b.foe}`); return { a: s.a, b: s.b, winners: s.winners, tape: k => api(`/api/bouts/${i}/${b.foe}/${k}`) }; },
+      load: async () => { const s = await ask(`/api/bouts/${i}/${b.foe}`); return { a: s.a, b: s.b, winners: s.winners, tape: k => ask(`/api/bouts/${i}/${b.foe}/${k}`) }; },
     }));
     Bouts.open(c, `Бои робота «${c.rows[i].robot}»`, list, list.length ? "" : "Этот робот ещё ни с кем не дрался.");
   },
   duel(c, at) {
+    const ask = Bouts.of(c);
     const known = c.duels.map((d, i) => ({ d, i })).filter(x => x.d.known);
     Bouts.open(c, "Плей-офф", known.map(({ d, i }) => ({
       name: `${c.rows[d.a].robot} — ${c.rows[d.b].robot}`, score: `${d.won_a}:${d.won_b}`, side: "",
-      load: async () => ({ a: d.a, b: d.b, winners: d.rounds.map(r => r.winner), tape: k => api(`/api/cup/${i}/${k}`) }),
+      load: async () => ({ a: d.a, b: d.b, winners: d.rounds.map(r => r.winner), tape: k => ask(`/api/cup/${i}/${k}`) }),
     })), "", known.findIndex(x => x.i === at));
   },
   open(c, title, list, empty, first = 0) {
@@ -26,7 +29,7 @@ const Bouts = {
     d.showModal();
     if (empty) return;
     const ring = new View(canvas, state.meta), show = new Show(ring), bot = r => r.id >= 100000 ? r.id - 100000 : null;
-    d.addEventListener("close", () => { show.pause(); show.load(null); d.replaceChildren(); }, { once: true });
+    d.addEventListener("close", () => { show.pause(); ring.dispose(); d.replaceChildren(); }, { once: true });
     show.onstate = () => { play.classList.toggle("on", show.playing); play.setAttribute("aria-label", show.playing ? "Пауза" : "Играть"); };
     show.onframe = f => { seek.value = f; };
     let turn = 0;

@@ -24,6 +24,15 @@ try:
         # оба меняли: берётся серверное, местный черновик лежит в версиях
         back(two); ctx[1].set_offline(True); write(two, "back(44)\n"); ctx[1].set_offline(False); write(one, "forward(55)\n"); back(two); assert code(two) == "forward(55)\n", code(two)
         two.click("#past"); assert "back(44)" in two.inner_text(".version"), two.inner_text(".secret")
+        # набрал в миссии и сразу ушёл в лестницу: робот цел
+        two.keyboard.press("Escape"); slots = lambda: two.evaluate("api('/api/me', undefined, headers()).then(m => Object.fromEntries(m.slots.map(s => [s.key, s.code])))")
+        two.click("#tabs button:nth-child(2)"); write(two, "forward(77)\n"); two.click("#tabs button:nth-child(1)"); two.wait_for_timeout(100); two.locator("#code textarea").fill("left(12)\n"); two.click("#tabs button:nth-child(4)"); two.wait_for_timeout(1200)
+        got = slots(); assert got["robot"] == "forward(77)\n" and got["m0"] == "left(12)\n", got
+        # медленная сеть: старый черновик не обгоняет новый запуск
+        def slow(r): time.sleep(.9); r.continue_()
+        two.click("#tabs button:nth-child(1)"); two.route("**/api/check", slow); two.locator("#code textarea").fill("left(1)\n"); two.wait_for_timeout(650); two.locator("#code textarea").fill("left(2)\n"); two.click("#go"); two.wait_for_function("state.run", timeout=9000); two.wait_for_timeout(1500); assert slots()["m0"] == "left(2)\n", slots(); two.unroute("**/api/check")
+        # ушёл, пока сервер считал: в новом задании нет чужого заезда
+        two.route("**/api/mission/0", slow); two.click("#go"); two.click(".steps li:nth-child(2) button"); two.wait_for_timeout(1800); assert two.evaluate("state.run === null && state.task === 1 && !show.tape"), "чужой заезд"
         # учитель начал с чистой папки: новый ученик с тем же номером не видит чужого
         srv.send_signal(signal.SIGINT); srv.wait(6); shutil.rmtree("tmp/drafts-data"); srv = subprocess.Popen(["build/dohyo", "serve", str(port), "tmp/drafts-data"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
         one.reload(); one.fill("[name=name]", "Боря"); one.click(".gate-form .go"); one.wait_for_selector("#code textarea"); assert "55" not in code(one), "чужая программа: " + code(one); b.close()

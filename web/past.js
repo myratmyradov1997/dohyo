@@ -26,6 +26,7 @@ class Past {
 // Построчное сравнение: какие строки старой версии сейчас изменены и какие появились.
 function compare(old, now) {
   const a = old.replace(/\n+$/, "").split("\n"), b = now.replace(/\n+$/, "").split("\n");
+  if (a.length * b.length > 1e6) return a.map(t => ["", t]); // очень длинные программы показываем без сравнения
   const best = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) best[i][j] = a[i] === b[j] ? best[i + 1][j + 1] + 1 : Math.max(best[i + 1][j], best[i][j + 1]);
   const out = [];

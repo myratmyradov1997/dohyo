@@ -30,6 +30,13 @@ try:
         for k in range(2):
             page.locator(".bouts .names button").nth(k).click(); page.wait_for_timeout(500); mine = page.locator(".bouts .names button em").nth(k).inner_text().split(":"); shown = page.inner_text(".bouts .tally").replace("\n", "").split(":"); assert sorted(mine) == sorted(shown), (mine, shown)
         page.click(".bouts .dot:nth-of-type(3)"); page.wait_for_timeout(300); page.click(".secret > .go"); page.locator(".duel .link").last.click(); page.wait_for_selector(".bouts .dot"); page.wait_for_timeout(700); page.screenshot(path="tmp/shots/b-duel.png"); page.click(".secret > .go")
+        # начался другой турнир: старый просмотр закрывается сам, запрос со старым номером отклоняется
+        page.click(".mine .link"); page.wait_for_selector(".bouts .dot"); old = str(c["id"]); call("/api/cup/stop", {}, X_Pin=pin); call("/api/cup/start", {"bots": True}, X_Pin=pin); page.wait_for_selector(".bouts", state="detached", timeout=6000)
+        while call("/api/cup")["stage"] == "circle": time.sleep(.2)
+        try: call("/api/bouts/0/1/0", X_Cup=old); raise SystemExit("старый просмотр пустило")
+        except urllib.error.HTTPError as e: assert e.code == 410
+        for _ in range(2): call("/api/cup/next", {}, X_Pin=pin)
+        page.wait_for_selector(".duel .link")
         page.screenshot(path="tmp/shots/b-cup.png"); top = page.locator(".table h2").bounding_box(); assert not page.is_visible("#palette") and 50 < top["y"] < 160, top
         page.click("#tabs button:nth-child(2)"); assert page.is_visible("#palette"); b.close()
 finally: srv.send_signal(signal.SIGINT); srv.wait(6)

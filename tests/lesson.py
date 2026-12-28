@@ -59,17 +59,20 @@ try:
         for i, pg in enumerate(pupils):
             pg.click("#tabs button:nth-child(3)"); pg.wait_for_timeout(120); pg.locator("#code textarea").fill(bots[i % 8 + 1]); pg.fill(".send input", f"Робот {names[i]}"); pg.click(".send .go"); pg.wait_for_timeout(150)
         screen = page(1920, 1080); screen.goto(f"{url}/screen#{pin}"); screen.wait_for_timeout(1500); screen.screenshot(path=str(shots / "81-lobby.png"))
-        t.bring_to_front(); t.wait_for_timeout(2200); start = time.time(); t.click("text=Начать турнир"); steps = 0
+        t.bring_to_front(); t.wait_for_timeout(2200); start = time.time(); t.click("text=Начать турнир"); steps = 0; crashed = False
         while time.time() - start < 240:
             stage = screen.evaluate("fetch('/api/cup').then(r => r.json()).then(c => c.stage).catch(e => 'обрыв ' + e)")
             if stage.startswith("обрыв"): print("   ", stage, "| сервер жив:", srv.poll() is None, "| код", srv.poll()); bad.append("обрыв связи"); time.sleep(1); continue
             if stage == "over": break
+            if stage == "playoff" and not crashed and screen.evaluate("cup.duels.length") == 2 and screen.evaluate("busy"):
+                # сервер упал посреди боя на проекторе и поднялся: показ должен продолжиться сам
+                crashed = True; time.sleep(2.5); srv.send_signal(signal.SIGINT); srv.wait(6); screen.wait_for_timeout(1500); srv, text = server(); continue
             if stage == "playoff":
                 # два боя целиком, остальные кнопкой «Сразу к результату»
                 if screen.evaluate("cup.duels.length") > 2 and screen.locator(".foot .quiet").count(): screen.evaluate("document.querySelector('.foot .quiet')?.click()")
                 screen.keyboard.press("Space"); steps += 1
             screen.wait_for_timeout(400)
-        check(f"турнир доигран: {time.time() - start:.0f} с, нажатий пробела {steps}", stage == "over")
+        check(f"турнир доигран: {time.time() - start:.0f} с, нажатий пробела {steps}, перезапуск во время боя: {crashed}", stage == "over" and crashed)
         screen.wait_for_timeout(1500); screen.screenshot(path=str(shots / "82-podium.png"))
         pupils[2].click("#tabs button:nth-child(4)"); pupils[2].wait_for_timeout(1200); pupils[2].screenshot(path=str(shots / "83-pupil-cup.png"))
         # окно сервера закрыли сразу после финала: итоги и грамоты возвращаются сами

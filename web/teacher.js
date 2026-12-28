@@ -104,13 +104,18 @@ async function bring(files) {
 
 // Программа ученика в действии: учитель видит то же, что ученик, а в коде подсвечена выполняемая строка.
 let watching;
+const lines = code => code.replace(/\n$/, "").split("\n").map(t => h("span", {}, t + "\n"));
+function stopWatching() { watching?.pause(); watching?.ring.dispose(); watching = null; }
 async function watchPupil(p, s, code, place) {
-  watching?.pause(); watching?.load(null);
+  stopWatching();
   document.querySelectorAll(".case.on").forEach(x => { if (!x.contains(place)) { x.classList.remove("on"); x.lastChild.replaceChildren(); } });
   try {
-    const r = await api(`/api/class/${p.id}/run`, { key: s.key }, secret()), rows = [...code.children];
+    const r = await api(`/api/class/${p.id}/run`, { key: s.key }, secret());
+    if (r.ok) code.replaceChildren(...lines(r.code)); // пока карточка открыта, ученик мог продолжить
+    const rows = [...code.children];
     rows.forEach(x => x.className = "");
     if (!r.ok) { rows[r.error.line - 1]?.classList.add("wrong"); place.replaceChildren(h("p", { class: "say bad" }, `Строка ${r.error.line}: ${r.error.msg}`)); return; }
+    stopWatching(); // нажали дважды подряд
     const canvas = h("canvas"), task = s.key === "robot" ? null : +s.key.slice(1), fight = r.foe >= 0;
     const play = h("button", { class: "round", "aria-label": "Играть или пауза", onclick: () => show.toggle() }), seek = h("input", { type: "range", min: 0, max: r.tape.frames - 1, step: 1, value: 0, "aria-label": "Перемотка", oninput: () => { show.pause(); show.seek(+seek.value * show.tape.dt); } });
     const step = (way, name) => h("button", { class: "step" + (way > 0 ? " next" : ""), title: name, "aria-label": name, onclick: () => show.line(way) });
@@ -127,7 +132,7 @@ async function watchPupil(p, s, code, place) {
     show.load(r.tape);
   } catch (e) { place.replaceChildren(h("p", { class: "say bad" }, e.message)); }
 }
-$("#card").addEventListener("close", () => { watching?.pause(); watching?.load(null); watching = null; });
+$("#card").addEventListener("close", stopWatching);
 
 async function card(p) {
   const d = $("#card"), slots = await api("/api/class/" + p.id, undefined, secret()).catch(() => []);
@@ -139,7 +144,7 @@ async function card(p) {
   slots.sort((a, b) => (a.key === "robot") - (b.key === "robot") || a.key.localeCompare(b.key));
   d.replaceChildren(h("h2", {}, p.name, " ", h("small", {}, p.group)), h("p", {}, `Код для входа с другого компьютера: ${p.pass}`),
     ...(slots.length ? slots.map(s => {
-      const code = h("pre", {}, s.code.replace(/\n$/, "").split("\n").map(t => h("span", {}, t + "\n"))), place = h("div");
+      const code = h("pre", {}, lines(s.code)), place = h("div");
       return h("details", { open: s.key === p.streak_key }, h("summary", {}, title(s.key)), h("div", { class: "case" }, code, place), h("button", { class: "quiet", onclick: () => watchPupil(p, s, code, place) }, s.key === "robot" ? "Показать бой" : "Показать заезд"));
     }) : [h("p", {}, "Программ пока нет.")]),
     h("div", { class: "row" }, h("button", { class: "go", onclick: () => d.close() }, "Закрыть"), remove));

@@ -260,12 +260,15 @@ pub struct Tape {
     watch: std.bytes.Bytes = std.bytes.Bytes.new()
     last: Vec<(str, str)> = []
     changes: u64 = 0
+    /// Бой двух чужих роботов: без строк, переменных, print и ошибок программы.
+    closed: bool = false
     frames: u64 = 0
     /// Кадры, с которых началась новая схватка после разведения.
     cuts: Vec<u64> = []
 }
 
-fn push_robot(mut out: std.bytes.Bytes, b: Body, v: dohyo.py.Vm) {
+/// `mine` — программа зрителя: только у неё показываем номер выполняемой строки.
+fn push_robot(mut out: std.bytes.Bytes, b: Body, v: dohyo.py.Vm, mine: bool) {
     if out.len() > 0 { out.push_byte(',') }
     let p = v.port
     let bits: i64 = (if p.line_left { 1 } else { 0 }) + (if p.line_right { 2 } else { 0 }) + (if p.line_back { 4 } else { 0 })
@@ -273,7 +276,7 @@ fn push_robot(mut out: std.bytes.Bytes, b: Body, v: dohyo.py.Vm) {
     let row: [i64; 10] = [
         (b.x * 10000.0).round().to_i64(), (b.y * 10000.0).round().to_i64(), (b.a * 1000.0).round().to_i64(),
         (b.want_l * 100.0).round().to_i64(), (b.want_r * 100.0).round().to_i64(),
-        p.front.round().to_i64(), p.left.round().to_i64(), p.right.round().to_i64(), bits, v.line.to_i64(),
+        p.front.round().to_i64(), p.left.round().to_i64(), p.right.round().to_i64(), bits, if mine { v.line.to_i64() } else { 0 },
     ]
     for i in 0..row.len() {
         if i > 0 { out.push_byte(',') }
@@ -283,9 +286,9 @@ fn push_robot(mut out: std.bytes.Bytes, b: Body, v: dohyo.py.Vm) {
 
 pub fn Tape.frame(mut t: Tape, r: Round) {
     if r.restarts > t.cuts.len() { t.cuts.push(t.frames) }
-    push_robot(mut t.a, r.a, r.va)
-    if !(r.foe is .Nobody) { push_robot(mut t.b, r.b, r.vb) }
-    if t.changes < 4000 {
+    push_robot(mut t.a, r.a, r.va, !t.closed)
+    if !(r.foe is .Nobody) { push_robot(mut t.b, r.b, r.vb, false) }
+    if t.changes < 4000 && !t.closed {
         let now = r.va.watch()
         for pair in now {
             let known = false
@@ -324,8 +327,10 @@ fn push_error(mut out: std.bytes.Bytes, v: dohyo.py.Vm) {
 }
 
 /// Записывает раунд до конца: бой судит `judge`, миссию — её собственный судья.
-pub fn record(mut r: Round) -> (Outcome, std.bytes.Bytes) {
-    let tape = Tape {}
+pub fn record(mut r: Round) -> (Outcome, std.bytes.Bytes) { record_as(mut r, false) }
+
+fn record_as(mut r: Round, closed: bool) -> (Outcome, std.bytes.Bytes) {
+    let tape = Tape { closed }
     tape.frame(r)
     let over = Outcome { winner: 0, reason: .Time, time: 0.0 }
     let done_at: f64 = -1.0
@@ -365,7 +370,7 @@ pub fn record(mut r: Round) -> (Outcome, std.bytes.Bytes) {
     out.push_str("],\"watch\":[")
     out.push_bytes(tape.watch.view_of())
     out.push_str("],\"log\":[")
-    for i in 0..r.notes.len() {
+    for i in 0..(if closed { 0 } else { r.notes.len() }) {
         if i > 0 { out.push_byte(',') }
         out.push_byte('[')
         push_real(mut out, r.notes[i].time)
@@ -376,9 +381,7 @@ pub fn record(mut r: Round) -> (Outcome, std.bytes.Bytes) {
     out.push_str("],\"done\":")
     if done_at < 0.0 { out.push_str("null") } else { push_real(mut out, done_at) }
     out.push_str(",\"error\":")
-    push_error(mut out, r.va)
-    out.push_str(",\"foeError\":")
-    push_error(mut out, r.vb)
+    if closed { out.push_str("null") } else { push_error(mut out, r.va) }
     out.push_str("}")
     (over, move out)
 }
@@ -387,6 +390,12 @@ pub fn push_real(mut out: std.bytes.Bytes, x: f64) {
     let s = ""
     std.text.push_f64(mut s, x, 2)
     out.push_str(s)
+}
+
+/// Запись для зрителей турнира: видно бой, но не программу.
+pub fn record_closed(first: Fighter, second: Fighter, seed: u64, index: u64) -> std.bytes.Bytes {
+    let r = Round.new(first, second, seed, index)
+    record_as(mut r, true).1
 }
 
 /// Запись одного раунда обычного боя.

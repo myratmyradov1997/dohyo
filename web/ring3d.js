@@ -705,7 +705,7 @@ const { Ring3D, View, Portrait } = (() => {
       this.gears = [1,1]; this.skins = [null,null];
       this.redraw = () => this.draw(this.tape,this.time);
       try { this.studio = new Studio(canvas); } catch { if (!onlost) this.fallback(); return; }
-      canvas.addEventListener("webglcontextlost",() => this.fallback());
+      canvas.addEventListener("webglcontextlost",() => { if (!this.dead) this.fallback(); });
       const reset = () => { this.yaw = .25; this.tilt = .72; this.zoom = 1; };
       reset();
       const update = () => {
@@ -729,6 +729,13 @@ const { Ring3D, View, Portrait } = (() => {
       if (hypot(x,y/sin(this.tilt)) <= this.meta.ring*1000) return true;
       const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
       return this.hits.some(v => hypot(x-dot(v,cam.right),y-dot(v,cam.up))<110);
+    }
+    // Браузер держит около 16 сцен и гасит самые старые, поэтому ненужную освобождаем сразу.
+    dispose() {
+      this.dead = true; cancelAnimationFrame(this.pending);
+      this.detach?.(); this.visible?.disconnect(); this.resize?.disconnect();
+      this.studio?.g.getExtension("WEBGL_lose_context")?.loseContext(); this.studio = null;
+      this.canvas.remove();
     }
     fallback() {
       this.detach?.(); this.visible?.disconnect(); this.resize?.disconnect();
@@ -789,6 +796,10 @@ const { Ring3D, View, Portrait } = (() => {
       }
       this.select(store.get("view","3d")==="3d");
     }
+    dispose() {
+      this.dead = true; this.resize?.disconnect(); this.button?.remove(); this.button = null;
+      this.space?.dispose(); this.space = null; this.active = false; this.canvas.hidden = false;
+    }
     place() {
       if (!this.button) return;
       const c = this.active ? this.space.canvas : this.canvas;
@@ -820,6 +831,7 @@ const { Ring3D, View, Portrait } = (() => {
       if (this.button) this.button.title = "Компьютер не успевал рисовать 3D, поэтому показан вид сверху";
     }
     draw(tape,t = 0) {
+      if (this.dead) return;
       this.tape = tape; this.time = t;
       if (!this.active) return this.flat.draw(tape,t);
       for (const k of fields) this.space[k] = this[k];

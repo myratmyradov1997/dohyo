@@ -559,7 +559,7 @@ pub struct PupilRunIn { key: str, round: u64 = 0 }
 
 /// `foe` — номер соперника из лестницы или -1, если это миссия.
 @derive(std.Json)
-struct PupilRun { ok: bool, say: str, passed: bool, gear: u64, foe: i64 }
+struct PupilRun { ok: bool, code: str, say: str, passed: bool, gear: u64, foe: i64 }
 
 /// Учитель запускает программу ученика у себя. Попытки, журнал и успехи ученика не меняются.
 pub fn Hall.pupil_run(h: Hall, id: u64, q: PupilRunIn) -> std.bytes.Bytes fails { No } {
@@ -573,13 +573,13 @@ pub fn Hall.pupil_run(h: Hall, id: u64, q: PupilRunIn) -> std.bytes.Bytes fails 
             let n = std.num.min(p.rank(), dohyo.sim.BOTS.len() - 1)
             let foe = dohyo.sim.bot_fighter(n)?
             let score = dohyo.sim.series(me, foe, dohyo.sim.LADDER_SEEDS[n])
-            let out = PupilRun { ok: true, say: "${dohyo.sim.BOTS[n].name}: ${score.a}:${score.b}", passed: score.a >= 3, gear: s.gear, foe: n.to_i64() }
+            let out = PupilRun { ok: true, code: s.code.clone(), say: "${dohyo.sim.BOTS[n].name}: ${score.a}:${score.b}", passed: score.a >= 3, gear: s.gear, foe: n.to_i64() }
             return splice(std.json.encode(out), dohyo.sim.record_round(me, foe, dohyo.sim.LADDER_SEEDS[n], std.num.min(q.round, dohyo.sim.ROUNDS - 1)).1)
         }
         let task = std.num.parse_u64(q.key[1..]) ?? fail no(404, "Нет такой миссии.")
         if task >= dohyo.sim.MISSIONS.len() { fail no(404, "Нет такой миссии.") }
         let a = dohyo.sim.attempt(task, me, 1)?
-        splice(std.json.encode(PupilRun { ok: true, say: a.say.clone(), passed: a.passed, gear: 1, foe: if task == 8 { 2 } else if task == 9 { 4 } else { -1 } }), a.tape)
+        splice(std.json.encode(PupilRun { ok: true, code: s.code.clone(), say: a.say.clone(), passed: a.passed, gear: 1, foe: if task == 8 { 2 } else if task == 9 { 4 } else { -1 } }), a.tape)
     } catch {
         dohyo.py.Oops { line, col, msg } => plain(broken(dohyo.py.Oops { line, col, msg })),
         No { status, why } => fail No { status, why },
@@ -652,7 +652,7 @@ struct CupRow { id: u64, name: str, robot: str, gear: u64, points: u64, wins: u6
 struct CupDuel { title: str, a: u64, b: u64, known: bool, won_a: u64, won_b: u64, winner: u64, by_place: bool, rounds: Vec<RoundOut> }
 
 @derive(std.Json)
-struct CupOut { stage: str, version: u64, group: str, total: u64, done: u64, rows: Vec<CupRow>, order: Vec<u64>, last: Vec<Vec<u64>>, duels: Vec<CupDuel>, planned: u64, podium: Vec<u64> }
+struct CupOut { id: u64, stage: str, version: u64, group: str, total: u64, done: u64, rows: Vec<CupRow>, order: Vec<u64>, last: Vec<Vec<u64>>, duels: Vec<CupDuel>, planned: u64, podium: Vec<u64> }
 
 /// Состояние турнира. Итог боя, который сейчас идёт на экране, знает только экран учителя.
 pub fn Hall.cup_state(h: Hall, teacher: bool) -> str {
@@ -679,7 +679,7 @@ pub fn Hall.cup_state(h: Hall, teacher: bool) -> str {
         })
     }
     std.json.encode(CupOut {
-        stage: c.stage.code(), version: c.version, group: c.group.clone(), total: c.pairs.len(), done: c.done, rows, order: c.order.clone(), last,
+        id: c.seed, stage: c.stage.code(), version: c.version, group: c.group.clone(), total: c.pairs.len(), done: c.done, rows, order: c.order.clone(), last,
         duels, planned: c.duels.len(), podium: if c.stage is .Over { c.podium() } else { [] }
     })
 }
@@ -688,7 +688,7 @@ pub fn Hall.cup_tape(h: Hall, duel: u64, round: u64) -> std.bytes.Bytes fails { 
     let c = h.cup
     if duel >= c.shown || round >= c.duels[duel].rounds.len() { fail no(404, "Этот бой ещё не начался.") }
     let d = c.duels[duel]
-    dohyo.sim.record_round(c.entrants[d.a].fighter, c.entrants[d.b].fighter, d.seed, round).1
+    dohyo.sim.record_closed(c.entrants[d.a].fighter, c.entrants[d.b].fighter, d.seed, round)
 }
 
 @derive(std.Json)
@@ -718,7 +718,7 @@ pub fn Hall.bout(h: Hall, i: u64, j: u64) -> str fails { No } {
 pub fn Hall.bout_tape(h: Hall, i: u64, j: u64, round: u64) -> std.bytes.Bytes fails { No } {
     let c = h.cup
     let (a, b) = c.met(i, j) ?? fail no(404, "Этот бой ещё не сыгран.")
-    dohyo.sim.record_round(c.entrants[a].fighter, c.entrants[b].fighter, c.pair_seed(a, b), std.num.min(round, dohyo.sim.ROUNDS - 1)).1
+    dohyo.sim.record_closed(c.entrants[a].fighter, c.entrants[b].fighter, c.pair_seed(a, b), std.num.min(round, dohyo.sim.ROUNDS - 1))
 }
 
 fn ready_hall() -> Hall { Hall.new(42) }
@@ -797,6 +797,19 @@ test "турнир переживает перезапуск сервера" {
     let clean = Hall.new(9)
     clean.restore(h.save())?
     assert clean.cup.stage is .Idle
+}
+
+test "запись турнира не раскрывает чужую программу" {
+    let h = ready_hall()
+    let code = "secret = 5\nprint(secret)\nwhile True:\n    secret += 1\n    forward(60)\n"
+    let me = h.join(JoinIn { name: "А" })?
+    let _ = h.bring(ImportIn { name: "А", code: code.clone() })?
+    let _ = h.bring(ImportIn { name: "Б", code: code.clone() })?
+    assert h.fight(me.token, RunIn { code: code.clone(), foe: "bot:0" })?.to_str()?.contains("secret")
+    h.start_cup(CupIn {})?
+    run_circle(mut h.cup)
+    h.reveal()
+    assert !h.bout_tape(0, 1, 0)?.to_str()?.contains("secret") && !h.cup_tape(0, 0)?.to_str()?.contains("secret")
 }
 
 test "внимание на доску видно всем и снимается" {

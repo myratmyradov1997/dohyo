@@ -4,7 +4,8 @@
 let pin = location.hash.slice(1) || store.get("pin", ""), meta, cup = null, busy = false, seen = "";
 if (location.hash) { store.set("pin", pin); history.replaceState(null, "", location.pathname); }
 const secret = () => ({ "X-Pin": pin }), wall = $("#wall"), sleep = ms => new Promise(r => setTimeout(r, ms));
-let advance = null;
+let advance = null, view = null;
+function freshView(canvas) { view?.dispose(); return view = new View(canvas, meta); }
 
 document.addEventListener("keydown", e => {
   if (e.key === " " && advance) { e.preventDefault(); advance(); }
@@ -53,7 +54,7 @@ async function lobby() {
     wall.replaceChildren(h("div", { class: "lobby" },
       h("div", {}, h("h1", {}, "Дохё"), h("p", {}, "Открой в браузере"), h("p", { class: "url" }, url.replace("http://", "")), qrCanvas(url), h("ul", { id: "ready" })),
       canvas));
-    const ring = new View(canvas, meta), show = new Show(ring);
+    const ring = freshView(canvas), show = new Show(ring);
     ring.rays = [true, true]; ring.skins = [7, 9]; ring.names = [7, 9].map(i => meta.bots[i].name);
     const tape = await api("/api/demo");
     show.onend = () => setTimeout(() => canvas.isConnected && show.load(tape), 1500);
@@ -75,11 +76,16 @@ async function next() {
 
 async function present(i) {
   busy = true; advance = null;
+  try { await perform(i); } catch (e) { seen = ""; } // сервер перезапускали: опрос покажет бой заново, когда круг пересчитан
+  busy = false;
+}
+
+async function perform(i) {
   const d = cup.duels[i], A = cup.rows[d.a], B = cup.rows[d.b];
   const corner = (r, side) => h("div", { class: "corner " + side }, h("b", {}, r.robot), h("span", {}, r.name), h("small", {}, `${KINDS[r.gear].name.toLowerCase()}, ${cup.order.indexOf(side === "east" ? d.a : d.b) + 1}-е место в круге`), h("strong", {}, "0"));
   const canvas = h("canvas"), call = h("div", { class: "call" }), foot = h("div", { class: "foot" }), rounds = h("div", { class: "rounds" }, d.rounds.map((_, k) => dot(null, k)));
   wall.replaceChildren(h("div", { class: "bout" }, h("div", { class: "head" }, h("h1", {}, d.title), rounds), corner(A, "east"), h("div", { class: "pit" }, canvas, call), corner(B, "west"), foot));
-  const ring = new View(canvas, meta), show = new Show(ring), bot = r => r.id >= 100000 ? r.id - 100000 : null;
+  const ring = freshView(canvas), show = new Show(ring), bot = r => r.id >= 100000 ? r.id - 100000 : null;
   ring.names = [A.robot, B.robot]; ring.gears = [A.gear, B.gear]; ring.skins = [bot(A), bot(B)]; ring.scene = [-0.24, 0, 0, 0.24, 0, Math.PI]; ring.foe = "robot"; ring.rays = [true, true];
   show.load(null);
   let skip = false;
@@ -87,7 +93,7 @@ async function present(i) {
   call.replaceChildren(h("b", {}, "Приготовиться"));
   await sleep(2200);
   for (let k = 0; k < d.rounds.length; k++) {
-    if (!canvas.isConnected) { busy = false; return; }
+    if (!canvas.isConnected) return;
     if (!skip) {
       const tape = await api(`/api/cup/${i}/${k}`);
       call.replaceChildren(h("i", {}, `Раунд ${k + 1}`));
@@ -104,7 +110,6 @@ async function present(i) {
   call.replaceChildren(h("b", { class: "champion" }, `${W.robot} побеждает ${Math.max(d.won_a, d.won_b)}:${Math.min(d.won_a, d.won_b)}`), ...(d.by_place ? [h("i", {}, "Поровну: проходит тот, кто выше в таблице")] : []));
   $(d.winner === d.a ? ".east" : ".west", wall)?.classList.add("winner");
   foot.replaceChildren(button(i + 1 < cup.planned ? "Следующий бой" : "Награждение", next));
-  busy = false;
 }
 
 function finale() {
