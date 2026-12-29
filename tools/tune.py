@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Подбор чисел для соперников лестницы: каждый должен проигрывать программам своего уровня и бить более простые.
-   python3 tools/tune.py Сторож [сколько проб]. Идея соперника — в шаблоне, цели — доли серий, которые должен выиграть ученик."""
+   python3 tools/tune.py Сторож [сколько проб]. Идея соперника — в шаблоне, цели — доли серий, которые должен выиграть ученик.
+   Глазастый и Гром поворачивают на ходу, их держит на месте таблица PLAN в tools/ladder.py."""
 import json, os, pathlib, random, sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent)); from panel import series, root
 from concurrent.futures import ThreadPoolExecutor
@@ -71,47 +72,6 @@ while True:
     else:
         motors({S} * side, -{S} * side)
 """
-THUNDER = """# Гром: ёкодзуна. Числа подобраны в тысячах тренировочных боёв
-side = 1        # с какой стороны соперник: -1 слева, 1 справа
-seen = -9       # когда видел его последний раз
-
-def turn(power):
-    motors(power * side, -power * side)
-
-while True:
-    front = distance()
-    l = distance_left()
-    r = distance_right()
-    now = timer()
-
-    if l < r:
-        side = -1
-    elif r < l:
-        side = 1
-    if min(front, l, r) < 90:
-        seen = now
-
-    if (line_left() or line_right()) and front > {near}:
-        back(100)
-        wait({b})
-        turn({t})
-        wait({w})
-    elif line_back() and front > {far}:
-        forward(100)
-    elif front < {see}:
-        if touch() or l == r:
-            forward(100)
-        elif l < r:
-            motors({K}, 100)
-        else:
-            motors(100, {K})
-    elif min(l, r) < {see}:
-        turn({A})
-    elif now - seen < {m}:
-        turn({S})
-    else:
-        turn({Z})
-"""
 T = [25, 30, 35, 40, 45, 50, 55, 60, 65, 70]
 common = dict(near=[10, 15, 20, 30], b=[.08, .12, .16, .2], t=[60, 80, 100], w=[.06, .1, .15, .2], see=[60, 80])
 seek = lambda name, note, **k: dict(common, name=[name], note=[note], **{**dict(F=[80, 90, 100], A=T, S=T), **k})
@@ -123,8 +83,6 @@ JOBS = {
  "Молния": (SEEK, 0, seek("Молния", "быстрая передача, поэтому поворачивает осторожно"), [0, 0, 5, 10, 40, 35, 35, 45, 80]),
  "Лис": (FOX, 1, dict(common, close=[8, 12, 16, 20, 25, 30], K=[55, 65, 75, 82, 88, 94], A=T, S=T), [0, 0, 5, 10, 30, 30, 30, 60, 30]),
  "Тяжеловес": (SEEK, 2, seek("Тяжеловес", "силовая передача, в лоб его не сдвинуть", A=[60, 70, 80, 90, 100], S=[60, 70, 80, 90, 100]), [0, 0, 5, 10, 45, 40, 40, 15, 30]),
- "Глазастый": (SEEK, 1, seek("Глазастый", "знает, с какой стороны соперник"), [0] * 4 + [20] * 5),
- "Гром": (THUNDER, 1, dict(common, far=[60, 80, 95], K=[60, 70, 76, 82, 88, 94], A=T, S=T, Z=T, m=[.3, .6, 1, 2]), [0] * 9),
 }
 def tune(name, tries, seed=1, gear=None, n=5):
     text, g, space, goal = JOBS[name]; g = g if gear is None else gear; rnd = random.Random(seed); d = root / "tmp/tune"; d.mkdir(parents=True, exist_ok=True); seen, top = set(), []

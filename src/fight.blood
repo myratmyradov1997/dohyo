@@ -17,10 +17,11 @@ const FRAME_EVERY: u64 = 3
 pub const ROUNDS: u64 = 5
 
 @derive(Copy, Eq, Show)
-pub enum Reason { Out, Both, Still, Clinch, Points, Time, Goal, Fail }
+/// Out — вытолкнули, Alone — проигравший выехал сам, без толчка.
+pub enum Reason { Out, Alone, Both, Still, Clinch, Points, Time, Goal, Fail }
 
 pub fn Reason.code(r: Reason) -> str {
-    match r { .Out => "out", .Both => "both", .Still => "still", .Clinch => "clinch", .Points => "points", .Time => "time", .Goal => "goal", .Fail => "fail" }
+    match r { .Out => "out", .Alone => "alone", .Both => "both", .Still => "still", .Clinch => "clinch", .Points => "points", .Time => "time", .Goal => "goal", .Fail => "fail" }
 }
 
 /// Чем кончился раунд: winner 0 — ничья, 1 — первый, 2 — второй.
@@ -57,6 +58,10 @@ pub struct Round {
     ahead: f64 = 0.0
     // когда корпуса касались в последний раз: контакт дребезжит
     met: f64 = -1.0
+    /// Каким первый робот встретил последний удар: где был соперник (1 — прямо перед ним) и что делали колёса.
+    hit_ahead: f64 = 1.0
+    hit_l: f64 = 0.0
+    hit_r: f64 = 0.0
     // начало текущей схватки: после разведения время программ идёт заново
     since: f64 = 0.0
     notes: Vec<dohyo.py.Note> = []
@@ -200,11 +205,22 @@ pub fn Round.judge(mut r: Round) -> Option<Outcome> {
     let a_out = r.a.radius() > RING
     let b_out = !(r.foe is .Nobody) && r.b.radius() > RING
     if a_out && b_out { return .Some(Outcome { winner: 0, reason: .Both, time: r.t }) }
-    if a_out { return .Some(Outcome { winner: 2, reason: .Out, time: r.t }) }
-    if b_out { return .Some(Outcome { winner: 1, reason: .Out, time: r.t }) }
+    let how = if r.t - r.met > 0.4 { Reason.Alone } else { Reason.Out }
+    if a_out { return .Some(Outcome { winner: 2, reason: how, time: r.t }) }
+    if b_out { return .Some(Outcome { winner: 1, reason: how, time: r.t }) }
     if r.t >= ROUND_LIMIT { return .Some(r.by_points(.Time)) }
     let away = std.f64.hypot(r.a.x + r.b.x, r.a.y + r.b.y) / 2.0
-    if r.a.touch { r.met = r.t }
+    if r.a.touch {
+        if r.t - r.met > 0.4 || r.met < 0.0 {
+            let (s, c) = std.f64.sin_cos(r.a.a)
+            let dx = r.b.x - r.a.x
+            let dy = r.b.y - r.a.y
+            r.hit_ahead = (dx * c + dy * s) / std.num.max(std.f64.hypot(dx, dy), 0.01)
+            r.hit_l = r.a.want_l
+            r.hit_r = r.a.want_r
+        }
+        r.met = r.t
+    }
     if !(r.foe is .Robot) || r.t - r.met > 0.25 || away > r.hold_r + 0.05 {
         r.hold_t = r.t
         r.hold_r = away
@@ -334,12 +350,17 @@ fn record_as(mut r: Round, closed: bool) -> (Outcome, std.bytes.Bytes) {
     tape.frame(r)
     let over = Outcome { winner: 0, reason: .Time, time: 0.0 }
     let done_at: f64 = -1.0
+    let why = ""
     while true {
         r.tick()
         if r.ticks % FRAME_EVERY == 0 { tape.frame(r) }
         if r.va.life is .Done && done_at < 0.0 { done_at = r.t }
         let verdict = if r.task is .Some(task) { r.judge_task(task) } else { r.judge() }
-        if verdict is .Some(o) { over = o; break }
+        if verdict is .Some(o) {
+            over = o
+            if r.task is .None && !closed && o.winner != 1 { why = defeat(r, o) }
+            break
+        }
     }
     // ещё полсекунды по инерции, чтобы падение было видно
     r.a.want_l = 0.0
@@ -380,6 +401,8 @@ fn record_as(mut r: Round, closed: bool) -> (Outcome, std.bytes.Bytes) {
     }
     out.push_str("],\"done\":")
     if done_at < 0.0 { out.push_str("null") } else { push_real(mut out, done_at) }
+    out.push_str(",\"why\":")
+    push_json(mut out, why)
     out.push_str(",\"error\":")
     if closed { out.push_str("null") } else { push_error(mut out, r.va) }
     out.push_str("}")

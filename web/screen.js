@@ -104,7 +104,7 @@ async function perform(i) {
     rounds.children[k].replaceWith(dot(w, k));
     const score = w && $(w === 1 ? ".corner.east strong" : ".corner.west strong", wall);
     if (score) score.textContent = String(+score.textContent + 1);
-    if (!skip) { call.replaceChildren(h("b", { class: SIDES[w] }, w ? `Раунд за роботом «${(w === 1 ? A : B).robot}»` : "Ничья"), ...(d.rounds[k].reason === "points" ? [h("i", {}, "решение судьи")] : [])); await sleep(1300); }
+    if (!skip) { call.replaceChildren(h("b", { class: SIDES[w] }, w ? `Раунд за роботом «${(w === 1 ? A : B).robot}»` : "Ничья"), ...(d.rounds[k].reason === "points" ? [h("i", {}, "решение судьи")] : d.rounds[k].reason === "alone" ? [h("i", {}, "соперник выехал сам")] : [])); await sleep(1300); }
   }
   const W = cup.rows[d.winner];
   call.replaceChildren(h("b", { class: "champion" }, `${W.robot} побеждает ${Math.max(d.won_a, d.won_b)}:${Math.min(d.won_a, d.won_b)}`), ...(d.by_place ? [h("i", {}, "Поровну: проходит тот, кто выше в таблице")] : []));

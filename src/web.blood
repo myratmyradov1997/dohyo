@@ -8,7 +8,7 @@ const JSON: str = "application/json; charset=utf-8"
 struct MissionInfo { title: str, topic: str, text: str, hint: str, starter: str, variants: u64, marks: Vec<Vec<f64>>, scene: Vec<f64>, foe: str }
 
 @derive(std.Json)
-struct BotInfo { rank: str, name: str, about: str, hint: str, gear: u64 }
+struct BotInfo { rank: str, name: str, about: str, hint: str, more: str, gear: u64 }
 
 @derive(std.Json)
 struct WordInfo { name: str, home: str, help: str }
@@ -29,7 +29,7 @@ pub fn meta() -> str {
     let bots: Vec<BotInfo> = []
     for i in 0..dohyo.sim.BOTS.len() {
         let b = dohyo.sim.BOTS[i]
-        bots.push(BotInfo { rank: b.rank.clone(), name: b.name.clone(), about: b.about.clone(), hint: b.hint.clone(), gear: b.gear.index() })
+        bots.push(BotInfo { rank: b.rank.clone(), name: b.name.clone(), about: b.about.clone(), hint: b.hint.clone(), more: b.more.clone(), gear: b.gear.index() })
     }
     let words: Vec<WordInfo> = []
     for i in 0..dohyo.py.NATIVES.len() {

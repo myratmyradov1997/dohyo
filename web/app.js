@@ -235,8 +235,18 @@ function ladderBrief() {
         h("div", { class: "links" },
           me.ladder[state.foe] === 2 && h("button", { class: "link", onclick: readBot }, "Его программа"),
           me.ladder[state.foe] !== 2 && h("button", { class: "link", onclick: e => { about.hidden = hint.hidden; hint.hidden = !hint.hidden; e.target.textContent = hint.hidden ? "Подсказка" : "Описание"; } }, "Подсказка"),
+          me.ladder[state.foe] !== 2 && b.more && (me.ladder_tries?.[state.foe] || 0) >= 2 && h("button", { class: "link more", onclick: () => example(b) }, "Показать пример"),
           me.rank > 1 && h("button", { class: "link", onclick: trial }, "Проверить на всех")))),
   ];
+}
+
+// Вторая ступенька подсказки: слова и кусочек программы. Остальное ученик собирает сам.
+function example(b) {
+  const d = $("#secret"), [text, code] = b.more.split("\n\n");
+  d.replaceChildren(h("h2", {}, `Как победить: ${b.name}`), h("div", { class: "text" }, rich(text)), h("pre", {}, code),
+    h("p", {}, "Это не вся программа, а одна её часть. Найди в своей похожее место и поправь."),
+    h("form", { method: "dialog" }, h("button", { class: "go" }, "Понятно")));
+  d.showModal();
 }
 
 // Гараж: любого робота можно покрутить крупно.
@@ -397,7 +407,7 @@ async function run() {
       state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
       progress(r.me); dress(r.foe_gear);
       ring.names = [mine(), r.foe];
-      if (r.won && state.run.bot != null) brief();
+      if (state.run.bot != null && (r.won || state.me.ladder_tries?.[state.run.bot] === 2)) brief(); // победа или открылся пример
       scoreboard(); start(r.tape);
     }
   } catch (e) {
@@ -427,6 +437,7 @@ function scoreboard() {
 
 function roundText(i) {
   const r = state.run, o = r.rounds[i];
+  if (o.reason === "alone") return `Раунд ${i + 1}: ${o.winner === 1 ? r.foe : mine()} ${REASONS.alone}`;
   return o.winner ? `Раунд ${i + 1}: ${o.winner === 1 ? mine() : r.foe} ${REASONS[o.reason]}` : `Раунд ${i + 1}: ничья, ${REASONS[o.reason]}`;
 }
 
@@ -458,6 +469,8 @@ function verdict() {
   const o = r.rounds[r.round], text = roundText(r.round), call = t => h("b", { class: SIDES[o.winner] }, t);
   if (tape.error) complain(tape.error);
   else if (tape.done != null && o.winner !== 1) say(`Программа закончилась через ${tape.done.toFixed(1).replace(".", ",")} с, и робот остался без управления. Чтобы он действовал весь раунд, оберни команды в \`while True:\`.`, "bad");
+  else if (tape.why) say(tape.why, "bad");
+  else say("");
   if (r.round < r.rounds.length - 1) { box.replaceChildren(call(text), next("Следующий раунд", () => watch(r.round + 1)), onward()); return; }
   if (r.won && r.bot != null) {
     box.replaceChildren(h("b", {}, top ? `Ты ёкодзуна! ${total}` : `Победа ${total}. Твой разряд: ${state.meta.bots[r.bot].rank}`), onward());

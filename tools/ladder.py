@@ -8,9 +8,11 @@ root = pathlib.Path(__file__).resolve().parent.parent
 N = 48
 #            задумано: 1 — проходит, 0 — застревает, . — всё равно; ступени 1–10
 PLAN = {
-    "start":         "11000.....", "ram70":         "11000.....", "ram_fast_turn": "111.0.....", "ram":        "11110.....",
-    "ram_line":      "11110.....", "three_slow":    "11110.....", "three_mid":     "111110..00", "three_fast": "111110..00",
+    "start":         "11000.....", "ram70":         "11000.....", "ram_fast_turn": "111.0.....", "ram":        "11110..0..",
+    "ram_line":      "11110..0..", "three_slow":    "11110..0..", "three_mid":     "111110..00", "three_fast": "111110..00",
     "three_sharp":   "111110..00", "memory":        "111110..00", "three_mid:0":   "1111.0.100", "three_power:2": "11111100.0",
+    "ram40":         "11110..0..", "arc":           "1111.11100", "arc:0":      "1111...110", "arc_memory": "1111.1110.",
+    "champion:0":    "1111111111",
 }
 def path(n): a, _, g = n.partition(":"); return f"{root}/tests/pupils/{a}.py" + (f":{g}" if g else "")
 def rounds(job): return [x.count("1") for x in subprocess.run([root / "build/dohyo", "seeds", job[0], job[1], str(N)], capture_output=True, text=True).stdout.split()]
@@ -20,7 +22,7 @@ def main(pick):
     if not pick: N = max(seeds)
     names = list(PLAN); higher = [(f"#{j + 1}", f"#{i + 1}") for i in range(9) for j in range(i + 1, 10)]
     jobs = [(path(n), f"#{i + 1}") for n in names for i in range(10)] + higher
-    with ThreadPoolExecutor(5) as ex: got = dict(zip(jobs, ex.map(rounds, jobs)))
+    with ThreadPoolExecutor(3) as ex: got = dict(zip(jobs, ex.map(rounds, jobs)))
     if pick:
         for i in range(10):
             def miss(k):

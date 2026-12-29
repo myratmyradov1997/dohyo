@@ -127,7 +127,7 @@ fn duel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
             one.add(o)
             s.add(o)
             time += o.time
-            match o.reason { .Out => how[0] += 1, .Both => how[1] += 1, .Still | .Clinch | .Points => how[2] += 1, _ => how[3] += 1 }
+            match o.reason { .Out | .Alone => how[0] += 1, .Both => how[1] += 1, .Still | .Clinch | .Points => how[2] += 1, _ => how[3] += 1 }
         }
         match one.winner() { 1 => won += 1, 2 => lost += 1, _ => {} }
     }

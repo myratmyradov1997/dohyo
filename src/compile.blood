@@ -30,6 +30,14 @@ pub struct Program {
     lines: u32 = 0
 }
 
+/// Есть ли в программе вызов этой команды.
+pub fn Program.uses(p: Program, name: str) -> bool {
+    for ins in p.code {
+        if ins.op is .CallNative && NATIVES[ins.a.to_u64()].name == name { return true }
+    }
+    false
+}
+
 struct Loop { start: u32, is_for: bool, breaks: Vec<u64> = [] }
 
 /// Локальные имена функции, которую сейчас разбираем.
