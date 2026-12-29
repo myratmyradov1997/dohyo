@@ -5,7 +5,7 @@ namespace dohyo.web
 const JSON: str = "application/json; charset=utf-8"
 
 @derive(std.Json)
-struct MissionInfo { title: str, topic: str, text: str, hint: str, starter: str, variants: u64, marks: Vec<Vec<f64>>, scene: Vec<f64>, foe: str }
+struct MissionInfo { title: str, topic: str, text: str, hint: str, more: str, starter: str, variants: u64, marks: Vec<Vec<f64>>, scene: Vec<f64>, foe: str }
 
 @derive(std.Json)
 struct BotInfo { rank: str, name: str, about: str, hint: str, more: str, gear: u64 }
@@ -24,7 +24,7 @@ pub fn meta() -> str {
         let marks: Vec<Vec<f64>> = []
         for p in dohyo.sim.marks(i) { marks.push([p.0, p.1]) }
         let (scene, foe) = dohyo.sim.opening(i) ?? ([], "none")
-        missions.push(MissionInfo { scene, foe, title: m.title.clone(), topic: m.topic.clone(), text: m.text.clone(), hint: m.hint.clone(), starter: m.starter.clone(), variants: m.variants, marks })
+        missions.push(MissionInfo { scene, foe, title: m.title.clone(), topic: m.topic.clone(), text: m.text.clone(), hint: m.hint.clone(), more: m.more.clone(), starter: m.starter.clone(), variants: m.variants, marks })
     }
     let bots: Vec<BotInfo> = []
     for i in 0..dohyo.sim.BOTS.len() {

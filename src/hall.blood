@@ -167,14 +167,14 @@ pub struct JoinIn { name: str, group: str = "", pass: str = "" }
 @derive(std.Json)
 pub struct Me {
     id: u64, name: str, group: str, token: str, pass: str
-    missions: Vec<u64>, ladder: Vec<u64>, ladder_tries: Vec<u64>, rank: u64, robot: str, sent: bool, sent_gear: u64
+    missions: Vec<u64>, mission_tries: Vec<u64>, ladder: Vec<u64>, ladder_tries: Vec<u64>, rank: u64, robot: str, sent: bool, sent_gear: u64
     slots: Vec<Slot>
 }
 
 fn Player.me(p: Player, slots: bool) -> Me {
     Me {
         id: p.id, name: p.name.clone(), group: p.group.clone(), token: p.token.clone(), pass: p.pass.clone(),
-        missions: p.missions.clone(), ladder: p.ladder.clone(), ladder_tries: p.ladder_tries.clone(), rank: p.rank(), robot: p.robot.clone(),
+        missions: p.missions.clone(), mission_tries: p.mission_tries.clone(), ladder: p.ladder.clone(), ladder_tries: p.ladder_tries.clone(), rank: p.rank(), robot: p.robot.clone(),
         sent: p.sent.len() > 0, sent_gear: p.sent_gear, slots: if slots { p.slots.clone() } else { [] }
     }
 }

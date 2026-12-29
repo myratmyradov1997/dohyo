@@ -212,6 +212,16 @@ fn Lexer.brace_block(l: Lexer, from: u64) fails { Oops } {
     }
 }
 
+/// Ищет начало прошлой строки: если перед ней двоеточие, а отступа нет, ошибка в ней.
+fn Lexer.forgotten_indent(l: Lexer) fails { Oops } {
+    let i = l.out.len()
+    if i < 3 { return }
+    i -= 1
+    while i > 0 && !(l.out[i - 1].kind is .Newline | .Indent | .Dedent) { i -= 1 }
+    if i < 2 || !(l.out[i - 1].kind is .Newline) || !(l.out[i - 2].kind is .Colon) { return }
+    fail Oops { line: l.out[i].line, col: 1, msg: "Строка выше кончается двоеточием, поэтому здесь нужен отступ: сдвинь эту строку на 4 пробела" }
+}
+
 /// Отступ в начале строки. true — строка пустая, её пропускаем.
 fn Lexer.indentation(mut l: Lexer) -> bool fails { Oops } {
     let width: u32 = 0
@@ -235,6 +245,8 @@ fn Lexer.indentation(mut l: Lexer) -> bool fails { Oops } {
     if width > top {
         let after_colon = l.out.len() >= 2 && l.out[l.out.len() - 2].kind is .Colon
         if !after_colon { l.missing_colon()? }
+        // прошлая строка сама стоит сразу под «if …:» и забыла отступ: виновата она, а не эта
+        if !after_colon { l.forgotten_indent()? }
         if !after_colon { fail l.oops(from, "Лишний отступ: эта строка сдвинута вправо, а перед ней нет строки с двоеточием") }
         l.indents.push(width)
         l.out.push(Token { kind: .Indent, line: l.line, col: 1 })

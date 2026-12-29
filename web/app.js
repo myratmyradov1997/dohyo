@@ -213,6 +213,7 @@ function missionBrief() {
     h("div", { class: "text" }, rich(m.text)),
     h("div", { class: "links" },
       h("button", { class: "link", onclick: () => { hint.hidden = !hint.hidden; hint.scrollIntoView({ block: "nearest" }); } }, "Подсказка"),
+      m.more && state.me.missions[state.task] !== 2 && (state.me.mission_tries?.[state.task] || 0) >= 2 && h("button", { class: "link more", onclick: () => example(m) }, "Показать пример"),
       h("button", { class: "link", onclick: () => { past.keep(slot(), editor.value, 1); put(m.starter); } }, "Вернуть заготовку")),
     hint,
   ];
@@ -243,8 +244,8 @@ function ladderBrief() {
 // Вторая ступенька подсказки: слова и кусочек программы. Остальное ученик собирает сам.
 function example(b) {
   const d = $("#secret"), [text, code] = b.more.split("\n\n");
-  d.replaceChildren(h("h2", {}, `Как победить: ${b.name}`), h("div", { class: "text" }, rich(text)), h("pre", {}, code),
-    h("p", {}, "Это не вся программа, а одна её часть. Найди в своей похожее место и поправь."),
+  d.replaceChildren(h("h2", {}, b.name ? `Как победить: ${b.name}` : b.title), h("div", { class: "text" }, rich(text)), h("pre", {}, code),
+    h("p", {}, "Это не вся программа, а одна её часть. Разбери, что она делает, и встрой в свою."),
     h("form", { method: "dialog" }, h("button", { class: "go" }, "Понятно")));
   d.showModal();
 }
@@ -392,6 +393,7 @@ async function run() {
       past.keep("m" + task, code, 1, r.passed ? "выполнено" : "не выполнено", r.passed);
       progress(r.me);
       if (here !== place()) return state.tab === "missions" && brief();
+      if (!r.passed && r.me.mission_tries[task] === 2) brief(); // открылся пример
       state.run = { kind: "mission", task, ...r };
       dress();
       $("#score").replaceChildren(h("p", { class: "idle" }, state.meta.missions[task].title, r.variants > 1 ? `, расстановка ${r.variant + 1} из ${r.variants}` : ""));

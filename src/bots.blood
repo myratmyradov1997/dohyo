@@ -188,3 +188,12 @@ test "простой таран застревает на Стороже, а п�
     assert series(ram, bot_fighter(0)?, LADDER_SEEDS[0]).a >= 3 && series(ram, bot_fighter(1)?, LADDER_SEEDS[1]).a >= 3
     for i in 4..BOTS.len() { assert series(ram, bot_fighter(i)?, LADDER_SEEDS[i]).a < 3 }
 }
+
+test "забытый отступ: ошибка указывает на ту строку, где он забыт" {
+    let bad = "while True:\n    if line_left():\n    back(80)\n        wait(0.3)\n"
+    let line: u32 = 0
+    let _ = dohyo.py.compile(bad) catch { dohyo.py.Oops { line: at, .. } => { line = at; dohyo.py.Program {} } }
+    assert line == 3
+    let _ = dohyo.py.compile("stop()\n    stop()\n") catch { dohyo.py.Oops { line: at, .. } => { line = at; dohyo.py.Program {} } }
+    assert line == 2
+}
