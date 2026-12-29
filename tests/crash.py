@@ -39,7 +39,7 @@ def run(job):
     except subprocess.TimeoutExpired: return ("завис", "", text, cmd[1])
     finally: os.unlink(f.name)
 seen = {}
-with ThreadPoolExecutor(10) as ex:
+with ThreadPoolExecutor(int(os.environ.get("JOBS", 1))) as ex:
     for b in ex.map(run, jobs):
         if b: seen.setdefault(re.sub(r"\d{4,}", "N", b[1])[:160], []).append(b)
 print(f"программ: {n}, падений: {sum(map(len, seen.values()))}, разных: {len(seen)}")

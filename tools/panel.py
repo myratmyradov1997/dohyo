@@ -10,7 +10,7 @@ def series(a, b, n=40):
     return (round(100 * int(m[1]) / int(m[3])), round(100 * int(m[2]) / int(m[3]))) if m else (None, None)
 def table(rows, cols, n=40):
     name = lambda s: pathlib.Path(s.split(":")[0]).stem + (":" + s.split(":")[1] if ":" in s else "")
-    with ThreadPoolExecutor(4) as ex: res = list(ex.map(lambda ab: series(*ab, n), [(a, b) for a in rows for b in cols]))
+    with ThreadPoolExecutor(int(os.environ.get("JOBS", 1))) as ex: res = list(ex.map(lambda ab: series(*ab, n), [(a, b) for a in rows for b in cols]))
     print(" " * 14 + "".join(f"{name(c)[:8]:>9}" for c in cols))
     for i, a in enumerate(rows): print(f"{name(a):<14}" + "".join(f"{x[0]:>9}" for x in res[i * len(cols):(i + 1) * len(cols)]))
 if __name__ == "__main__": table(sys.argv[1].split(), sys.argv[2].split(), int(sys.argv[3]) if len(sys.argv) > 3 else 40)

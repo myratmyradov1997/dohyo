@@ -2,7 +2,7 @@
 """Кто на какой ступени застревает. Лестница играет одни и те же пять раундов, их расстановку задаёт число LADDER_SEEDS в src/bots.blood.
    python3 tools/ladder.py          раунды из пяти у каждой программы на нынешних числах (нужно три)
    python3 tools/ladder.py seeds    подобрать числа: программа своего уровня выигрывает, более простая проигрывает"""
-import pathlib, re, subprocess, sys
+import os, pathlib, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 root = pathlib.Path(__file__).resolve().parent.parent
 N = 48
@@ -22,7 +22,7 @@ def main(pick):
     if not pick: N = max(seeds)
     names = list(PLAN); higher = [(f"#{j + 1}", f"#{i + 1}") for i in range(9) for j in range(i + 1, 10)]
     jobs = [(path(n), f"#{i + 1}") for n in names for i in range(10)] + higher
-    with ThreadPoolExecutor(3) as ex: got = dict(zip(jobs, ex.map(rounds, jobs)))
+    with ThreadPoolExecutor(int(os.environ.get("JOBS", 1))) as ex: got = dict(zip(jobs, ex.map(rounds, jobs)))
     if pick:
         for i in range(10):
             def miss(k):

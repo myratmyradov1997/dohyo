@@ -34,7 +34,7 @@ def check(batch):
     if len(batch) == 1: return [(batch[0], code, err[:160])]
     m = len(batch) // 2
     return check(batch[:m]) + check(batch[m:])
-with ThreadPoolExecutor(10) as pool: bad = sum(pool.map(check, [ex[i:i + 200] for i in range(0, len(ex), 200)]), [])
+with ThreadPoolExecutor(int(os.environ.get("JOBS", 1))) as pool: bad = sum(pool.map(check, [ex[i:i + 200] for i in range(0, len(ex), 200)]), [])
 print(f"выражений: {len(ex)}, падений: {len(bad)}")
 seen = {}
 for e, code, err in bad: seen.setdefault(re.sub(r"\s+", " ", err)[:130], []).append(e)

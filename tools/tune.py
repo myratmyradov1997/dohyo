@@ -101,7 +101,7 @@ def tune(name, tries, seed=1, gear=None, n=5):
             key = json.dumps(c, sort_keys=True)
             if key not in seen: seen.add(key); batch.append(c)
         if not batch: break
-        with ThreadPoolExecutor(5) as ex: top = sorted(top + list(ex.map(trial, batch)), key=lambda x: x[0])[:8]
+        with ThreadPoolExecutor(int(os.environ.get("JOBS", 1))) as ex: top = sorted(top + list(ex.map(trial, batch)), key=lambda x: x[0])[:8]
     print(f"== {name}, передача {g}\nцель  {goal}")
     for bad, c, got in top[:3]: print(f"{bad:5.0f} {got} {json.dumps({k: v for k, v in c.items() if k not in ('name', 'note')})}")
     (d / f"{name}.py").write_text(text.format(**top[0][1])); (d / f"{name}.json").write_text(json.dumps([g, top[0][1]], ensure_ascii=False))

@@ -41,6 +41,8 @@ try:
                 if name[0] == "2": page.click("#past"); look("5-версии"); page.keyboard.press("Escape"); page.click("#garage-open"); look("6-гараж"); page.keyboard.press("Escape")
                 if name[0] == "4": page.locator(".table .link").first.click(); page.wait_for_selector(".bouts .dot"); look("7-бои"); page.keyboard.press("Escape")
             page.goto(f"{base}/teacher#{pin}"); page.wait_for_selector("table"); look("8-учитель"); page.close()
+        page = b.new_page(); page.goto(f"{base}/cheatsheet"); page.wait_for_selector("dt"); n = page.pdf(prefer_css_page_size=True).count(b"/Type /Page\n")
+        if n != 1: bad.append(f"шпаргалка заняла страниц: {n}")
         b.close()
 finally: srv.send_signal(signal.SIGINT); srv.wait(6)
 print("\n".join(dict.fromkeys(bad)) or "все экраны: верно"); raise SystemExit(bool(bad))
