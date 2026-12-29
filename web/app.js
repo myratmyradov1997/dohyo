@@ -393,7 +393,7 @@ async function run() {
       past.keep("m" + task, code, 1, r.passed ? "выполнено" : "не выполнено", r.passed);
       progress(r.me);
       if (here !== place()) return state.tab === "missions" && brief();
-      if (!r.passed && r.me.mission_tries[task] === 2) brief(); // открылся пример
+      if (!r.passed && r.me.mission_tries[task] >= 2 && !$(".more")) brief(); // открылся пример
       state.run = { kind: "mission", task, ...r };
       dress();
       $("#score").replaceChildren(h("p", { class: "idle" }, state.meta.missions[task].title, r.variants > 1 ? `, расстановка ${r.variant + 1} из ${r.variants}` : ""));
@@ -409,7 +409,7 @@ async function run() {
       state.run = { kind: "fight", code, gear, foeId: foe, round: 0, bot: state.tab === "ladder" ? state.foe : null, tapes: { 0: r.tape }, ...r };
       progress(r.me); dress(r.foe_gear);
       ring.names = [mine(), r.foe];
-      if (state.run.bot != null && (r.won || state.me.ladder_tries?.[state.run.bot] === 2)) brief(); // победа или открылся пример
+      if (state.run.bot != null && (r.won || state.me.ladder_tries?.[state.run.bot] >= 2 && !$(".more"))) brief(); // победа или открылся пример
       scoreboard(); start(r.tape);
     }
   } catch (e) {

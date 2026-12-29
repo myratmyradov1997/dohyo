@@ -26,8 +26,13 @@ try:
         br = p.chromium.launch(); page = br.new_page(viewport={"width": 1024, "height": 768}); page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(f"http://127.0.0.1:{port}"); page.fill("[name=name]", "Аня"); page.click(".gate-form .go"); page.wait_for_selector("#code textarea")
         meta = page.evaluate("state.meta.missions"); run = lambda n, code: page.evaluate("([n, code]) => api('/api/mission/' + n, { code }, headers())", [n, code])
+        # судья объясняет именно ту ошибку, которая случилась
+        for n, code, word in ((3, "forward(30)\nwait(0.1)\nstop()\n", "не доехал до куба"), (7, "data = []\nright(40)\nwhile heading() < 360:\n    data.append(distance())\n    wait(0.01)\nstop()\nprint(data)\n", "весь список"),
+                              (8, meta[8]["starter"], "функции в программе нет"), (8, "def escape():\n    stop()\n\n" + meta[8]["starter"], "никто не вызывает")):
+            r = run(n, code); assert not r["passed"] and word in r["say"], (n + 1, r["say"])
+        page.reload(); page.wait_for_selector("#code textarea")
         for n, code in P.items():
-            page.evaluate(f"open('missions', {n + 1})"); assert page.locator(".more").count() == 0
+            page.evaluate(f"open('missions', {n + 1})")
             r = run(n, meta[n]["starter"]); assert not r["passed"], f"заготовка миссии {n + 1} уже решает её"
             if meta[n]["more"]:
                 page.locator("#code textarea").fill("stop()\n"); page.click("#go"); page.wait_for_selector(".more", timeout=8000); page.click(".more"); page.wait_for_selector("#secret pre")

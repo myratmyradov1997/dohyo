@@ -22,8 +22,18 @@ try:
         pupil.wait_for_selector("#hold[open]", timeout=6000); assert "Разбираем <b>миссию</b> 3" in pupil.inner_text("#hold"); pupil.keyboard.press("Escape"); pupil.keyboard.press("Escape"); pupil.keyboard.type("мусор"); assert pupil.is_visible("#hold") and ta.input_value() == before
         late.goto(base); late.wait_for_selector("#hold[open]", timeout=6000); pupil.screenshot(path="tmp/shots/t-hold.png"); boss.screenshot(path="tmp/shots/t-boss.png")
         boss.click(".holdbox .go"); pupil.wait_for_selector("#hold[open]", state="detached", timeout=6000); assert ta.is_enabled()
+        # застрявший виден сверху списка, лишнего в нём нет
+        assert boss.locator(".helpbox").count() == 0
+        gosha = call("/api/join", {"name": "Гоша"})["token"]
+        for _ in range(5): call("/api/mission/0", {"code": "stop()\n"}, X_Token=gosha)
+        boss.wait_for_selector(".helpbox li"); text = boss.inner_text(".helpbox"); assert "Гоша" in text and "миссия 1: 5 неудач подряд" in text and "Аня" not in text, text
+        got = boss.evaluate("""() => { const was = data.players, mk = (n, idle, streak = 0) => ({ ...was[0], name: n, idle, streak, streak_key: 'm0' });
+          const names = rows => { const x = helpList(rows); return x ? [...x.querySelectorAll('li')].map(y => y.textContent) : []; };
+          return [names([mk('а', 400), mk('б', 0), mk('в', 0)]), names([mk('а', 400), mk('б', 400), mk('в', 0)]), names([mk('а', 4000, 9), mk('б', 0)])]; }""")
+        assert got == [["а 6 мин ничего не меняет"], [], []], got
+        boss.click(".helpbox .link"); boss.wait_for_selector("#card[open]"); assert "Гоша" in boss.inner_text("#card h2"); boss.keyboard.press("Escape")
         # заезд ученика
-        was = call("/api/class", X_Pin=pin)["players"][0]; boss.click("tbody .link"); boss.click("summary:has-text('Миссия 1')"); boss.click("text=Показать заезд"); boss.wait_for_selector(".case .now"); boss.wait_for_timeout(700); boss.screenshot(path="tmp/shots/t-run.png")
+        was = call("/api/class", X_Pin=pin)["players"][0]; boss.click("tbody tr:has-text('Аня') .link"); boss.click("summary:has-text('Миссия 1')"); boss.click("text=Показать заезд"); boss.wait_for_selector(".case .now"); boss.wait_for_timeout(700); boss.screenshot(path="tmp/shots/t-run.png")
         boss.click("summary:has-text('Робот')"); boss.click("text=Показать бой"); boss.wait_for_selector(".case.on .say"); boss.wait_for_timeout(700); assert boss.locator(".case.on").count() == 1; boss.screenshot(path="tmp/shots/t-fight.png")
         now = call("/api/class", X_Pin=pin)["players"][0]; assert was["mission_tries"] == now["mission_tries"] and was["ladder_tries"] == now["ladder_tries"]
         for path, body in (("/api/hold", {"on": True}), (f"/api/class/{was['id']}/run", {"key": "m0"})):

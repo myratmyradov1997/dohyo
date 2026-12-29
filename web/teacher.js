@@ -26,6 +26,19 @@ function stuck(p) {
   return where && `${where}: ${plural(p.streak, "неудача", "неудачи", "неудач")} подряд`;
 }
 
+// К кому подойти: сначала те, у кого подряд не получается, потом те, кто давно ничего не менял.
+const QUIET = 5 * 60, GONE = 30 * 60;
+function helpList(rows) {
+  if (cup.stage !== "idle" || data.held) return null;
+  const hard = rows.filter(p => stuck(p) && p.idle < GONE).sort((a, b) => b.streak - a.streak);
+  const here = rows.filter(p => p.idle < GONE), quiet = here.filter(p => p.idle >= QUIET && !hard.includes(p)).sort((a, b) => b.idle - a.idle);
+  // молчит половина класса — значит, все слушают учителя
+  const calm = quiet.length * 2 < here.length ? quiet : [];
+  if (!hard.length && !calm.length) return null;
+  const all = [...hard.map(p => [p, stuck(p)]), ...calm.map(p => [p, `${Math.floor(p.idle / 60)} мин ничего не меняет`])], more = all.length - 6;
+  return h("section", { class: "helpbox" }, h("h2", {}, "Нужна помощь"), h("ul", {}, all.slice(0, 6).map(([p, why]) => h("li", {}, h("button", { class: "link", onclick: () => card(p) }, p.name), ` ${why}`)), more > 0 && h("li", {}, `и ещё ${more}`)));
+}
+
 function ago(s) { return s < 60 ? "сейчас" : s < 3600 ? `${Math.floor(s / 60)} мин назад` : s < 86400 ? `${Math.floor(s / 3600)} ч назад` : `${Math.floor(s / 86400)} дн. назад`; }
 
 function paint() {
@@ -43,15 +56,16 @@ function paint() {
       h("p", { id: "note", class: "say bad", "aria-live": "polite" })),
     h("section", { class: "cupbox" }, cupTools(sent, bots)),
     holdTools(),
+    helpList(rows) || "",
     rows.length ? h("div", { class: "scroll" }, h("table", { class: "class" },
       h("thead", {}, h("tr", {}, h("th", {}, "Ученик"), h("th", {}, "Код"), meta.missions.map((m, i) => h("th", { class: "n", title: m.title }, String(i + 1))), h("th", {}, "Разряд"), h("th", {}, "Робот на арене"), h("th", {}, "Был"))),
       h("tbody", {}, rows.map(p => {
         const rank = p.ladder.findIndex(x => x !== 2), r = rank < 0 ? 10 : rank, help = stuck(p);
         return h("tr", { class: help ? "stuck" : "" },
-          h("td", {}, h("button", { class: "link", onclick: () => card(p) }, p.name), p.group && h("small", {}, p.group), help && h("em", {}, help)),
+          h("td", {}, h("button", { class: "link", onclick: () => card(p) }, p.name), p.group && !group && groups.length > 1 && h("small", {}, p.group), help && h("em", {}, help)),
           h("td", { class: "code" }, p.pass),
           p.missions.map((m, i) => h("td", { class: "n" }, h("i", { class: ["cell", "cell tried", "cell done"][m], title: `${meta.missions[i].title}: ${plural(p.mission_tries[i], "попытка", "попытки", "попыток")}` }, p.mission_tries[i] ? String(p.mission_tries[i]) : ""))),
-          h("td", {}, r ? meta.bots[r - 1].rank : "—"), h("td", {}, p.robot || "—"), h("td", {}, ago(p.idle)));
+          h("td", { title: r ? `Побеждено соперников: ${r} из ${meta.bots.length}` : "" }, r ? `${r}. ${meta.bots[r - 1].rank}` : "—"), h("td", {}, p.robot || "—"), h("td", {}, ago(p.idle)));
       }))))
       : h("p", { class: "empty" }, "Пока никто не вошёл. Ученики открывают ", h("b", {}, data.addresses[0]), " в браузере, компьютеры должны быть в одной сети с этим. Если сеть не пускает, раздай ", h("a", { href: "/home", download: "Дохё дома.html" }, "версию для дома"), ": это один файл, он работает без сети, а готовых роботов можно собрать файлами."),
     rows.length > 0 && h("p", { class: "legend" }, "Число в клетке — сколько раз миссию запускали. Зелёная клетка — выполнена, жёлтая — ещё нет."));
@@ -65,12 +79,12 @@ function cupTools(sent, bots) {
   return [
     h("h2", {}, "Турнир", h("small", {}, live ? name : `${plural(sent, "робот", "робота", "роботов")} на арене`)),
     winner && h("p", {}, "Победил ", h("b", {}, winner.robot), `, ${winner.name}.`),
-    !live && h("label", {}, bots, " добавить роботов из лестницы"),
     h("div", { class: "row" },
       live ? h("button", { class: "quiet", onclick: () => act("stop", {}) }, cup.stage === "over" ? "Убрать результаты" : "Прервать турнир") : h("button", { class: "go", onclick: () => act("start", { group, bots: bots.checked }) }, group ? `Начать турнир ${group}` : "Начать турнир"),
       !live && h("label", { class: "quiet file" }, "Добавить роботов из файлов", h("input", { type: "file", multiple: true, accept: ".py,.txt", onchange: e => bring([...e.target.files]) })),
       h("a", { class: "quiet", href: "/screen#" + pin, target: "_blank" }, "Открыть экран для проектора"),
-      cup.stage === "over" && h("a", { class: "quiet", href: "/awards#" + pin, target: "_blank" }, "Грамоты")),
+      cup.stage === "over" && h("a", { class: "quiet", href: "/awards#" + pin, target: "_blank" }, "Грамоты"),
+      !live && h("label", {}, bots, " добавить роботов из лестницы")),
   ];
 }
 

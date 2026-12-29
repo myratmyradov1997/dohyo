@@ -38,6 +38,12 @@ pub fn Program.uses(p: Program, name: str) -> bool {
     false
 }
 
+/// Вызывает ли программа хоть одну свою функцию.
+pub fn Program.calls_own(p: Program) -> bool {
+    for ins in p.code { if ins.op is .Call { return true } }
+    false
+}
+
 struct Loop { start: u32, is_for: bool, breaks: Vec<u64> = [] }
 
 /// Локальные имена функции, которую сейчас разбираем.
